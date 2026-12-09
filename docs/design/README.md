@@ -38,6 +38,7 @@ Status: **draft 1, for Paul to edit.** Nothing here is locked unless a record in
 | [33-visual-target.md](33-visual-target.md) | The visual bar (No Man's Sky class), ten pillars with checks, art direction, reference views |
 | [34-rendering-pipeline.md](34-rendering-pipeline.md) | The M1.5 frame: passes, targets, techniques per pillar, quality tiers and GPU budgets |
 | [35-water.md](35-water.md) | Rivers, lakes, seas and waterfalls; where water goes on a ring; water that moves when players dig; how water is drawn |
+| [36-oneill-cylinders.md](36-oneill-cylinders.md) | Making the ring parametric so a world can be a closed O'Neill cylinder (Island Three, Rama) |
 
 ## The design in one page
 
