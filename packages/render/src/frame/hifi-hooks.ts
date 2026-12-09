@@ -245,6 +245,10 @@ export interface HifiFrameContext extends FrameContext {
    * (reused array reference matching `FrameUniforms.artDials`; do not mutate).
    */
   artDials?: readonly [number, number, number, number];
+  /** Live spin-adjusted `RingSpec` (keeps `ctx.ring` stable so geometry passes never rebuild). */
+  spinRing?: RingSpec;
+  /** Continuous starfield spin phase offset (rad) accumulated across live spin-rate changes. */
+  spinPhaseOffsetRad?: number;
 }
 
 const HIFI_PASS_ORDERS = new Set<number>([

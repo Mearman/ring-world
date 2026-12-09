@@ -14,6 +14,7 @@ import {
   type ArtificialLightKind,
   CIRC_QUANTUM_M,
   type Condition,
+  clampSpinSpeedMps,
   type EnclosureKind,
   type EndcapFeatures,
   type EndcapShape,
@@ -329,6 +330,9 @@ export function ringSpecFromSeed(
   // Spin (01).
   const spinMps = spinFor(radiusM, gravityG);
   const rotationS = circumferenceM / spinMps;
+  if (o.spinMps !== undefined) {
+    corrected.spinMps = Math.round(clampSpinSpeedMps(radiusM, o.spinMps) * 1000) / 1000;
+  }
 
   // Parametric enclosure & hull aperture structure.
   const classEnclosure: EnclosureKind = rc.enclosure ?? 'open-rim';
@@ -631,6 +635,7 @@ function canonicalOverrides(c: RingOverrides): RingOverrides {
   if (c.windowDeck !== undefined) out.windowDeck = c.windowDeck;
   if (c.macroLayout !== undefined) out.macroLayout = c.macroLayout;
   if (c.cycleMode !== undefined) out.cycleMode = c.cycleMode;
+  if (c.spinMps !== undefined) out.spinMps = c.spinMps;
   return out;
 }
 

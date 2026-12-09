@@ -7,8 +7,11 @@ import {
   type CapsuleHit,
   deltaPosS,
   type Ground,
+  MIN_SPIN_AXIS_CLEARANCE_M,
   normalisePos,
   type RingPos,
+  type RotatingFrameAccel,
+  rotatingFrameAcceleration,
   TILE_BASE_M,
 } from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
@@ -16,6 +19,11 @@ import { getCapsuleWasmRuntime } from './wasm.ts';
 
 /** Standard Earth gravity (m/s^2); multiplied by RingSpec.gravityG on each ring. */
 export const STANDARD_GRAVITY_MPS2 = 9.80665;
+/** Rotating-frame geometry parameters passed to stepCapsule for full centrifugal/Coriolis/Eötvös simulation. */
+export interface SpinFrame {
+  readonly radiusM: number;
+  readonly omegaRadS: number;
+}
 /** Default walk speed (21). */
 export const WALK_SPEED_MPS = 1.4;
 /** Default run speed (21). */
@@ -283,6 +291,8 @@ const flatGroundMeta = new WeakMap<
 const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchHitLocal: [number, number, number] = [0, 0, 0];
+const scratchSpinRot1: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
+const scratchSpinRot2: RotatingFrameAccel = { aS: 0, aU: 0, aH: 0 };
 
 /**
  * Advances the kinematic capsule one fixed tick (`dtS`) against `ground`.
@@ -290,7 +300,9 @@ const scratchHitLocal: [number, number, number] = [0, 0, 0];
  * - Walk / run horizontal speed is supplied via `(moveS, moveU)` in m/s.
  * - Standing still on a walkable slope applies no sliding gravity (zero drift).
  * - Slopes steeper than 45 deg block uphill movement and slide laterally or downhill.
- * - Jump uses constant launch velocity so apex scales with `1 / gravityG`.
+ * - When `spin` is provided (`radiusM > 0`, `omegaRadS >= 0`), airborne arcs integrate full
+ *   rotating-frame centrifugal, Coriolis, and Eötvös accelerations via RK2 midpoint.
+ * - Supports `gravityG === 0` (`omegaRadS === 0`) for true weightless coasting.
  * - Rebases `state.origin` whenever any local axis exceeds REBASE_DISTANCE_M (1 km).
  */
 export function stepCapsule(
@@ -302,7 +314,8 @@ export function stepCapsule(
   moveU: number,
   jumpPressed: boolean,
   dtS: number,
-  jumpVelocityMps: number = JUMP_VELOCITY_MPS,
+  spinOrJump?: SpinFrame | number,
+  spinMaybe?: SpinFrame,
 ): void {
   if (
     !state ||
@@ -325,19 +338,28 @@ export function stepCapsule(
     return;
   }
 
+  const rawJumpVel = typeof spinOrJump === 'number' ? spinOrJump : JUMP_VELOCITY_MPS;
+  const spin = typeof spinOrJump === 'number' ? spinMaybe : spinOrJump;
+  const hasSpin = Boolean(
+    spin &&
+      Number.isFinite(spin.radiusM) &&
+      spin.radiusM > 0 &&
+      Number.isFinite(spin.omegaRadS) &&
+      spin.omegaRadS >= 0,
+  );
+
   if (!Number.isFinite(state.velS)) state.velS = 0;
   if (!Number.isFinite(state.velU)) state.velU = 0;
   if (!Number.isFinite(state.velH)) state.velH = 0;
   const wishS = Number.isFinite(moveS) ? moveS : 0;
   const wishU = Number.isFinite(moveU) ? moveU : 0;
-  const safeGravityG = Number.isFinite(gravityG) && gravityG > 0 ? gravityG : 1;
+  const safeGravityG = Number.isFinite(gravityG) && gravityG >= 0 ? gravityG : 1;
   const g = safeGravityG * STANDARD_GRAVITY_MPS2;
 
-  const launchVelH =
-    Number.isFinite(jumpVelocityMps) && jumpVelocityMps > 0 ? jumpVelocityMps : JUMP_VELOCITY_MPS;
+  const launchVelH = Number.isFinite(rawJumpVel) && rawJumpVel > 0 ? rawJumpVel : JUMP_VELOCITY_MPS;
   const customJumpLaunch = jumpPressed && state.grounded && launchVelH !== JUMP_VELOCITY_MPS;
 
-  const rt = customJumpLaunch ? null : getCapsuleWasmRuntime();
+  const rt = hasSpin || g <= 0 || customJumpLaunch ? null : getCapsuleWasmRuntime();
   const flatMeta = flatGroundMeta.get(ground);
   if (rt && flatMeta && flatMeta.sweepFn === ground.sweepCapsule) {
     try {
@@ -440,7 +462,7 @@ export function stepCapsule(
   let landNu = 0;
   let landNh = 1;
 
-  if (rt) {
+  if (!hasSpin && g > 0 && rt) {
     const f = rt.stF64;
     const i32 = rt.stI32;
     const sl = rt.slideF64;
@@ -503,6 +525,8 @@ export function stepCapsule(
   } else {
     if (jumpPressed && state.grounded) {
       state.velH = launchVelH;
+      state.velS = wishS;
+      state.velU = wishU;
       state.grounded = false;
       jumped = true;
     }
@@ -533,6 +557,31 @@ export function stepCapsule(
         remU = wishU * dtS;
         remH = 0;
       }
+    } else if (hasSpin && spin) {
+      if (!jumped && !state.onSteepSlope && (wishS !== 0 || wishU !== 0)) {
+        const airBlend = Math.min(1, 12 * dtS);
+        state.velS += (wishS - state.velS) * airBlend;
+        state.velU += (wishU - state.velU) * airBlend;
+      }
+      const h0 = origin.h + state.localH;
+      const vS0 = state.velS;
+      const vH0 = state.velH;
+      const R = spin.radiusM;
+      const omega = spin.omegaRadS;
+      rotatingFrameAcceleration(R, omega, h0, vS0, vH0, scratchSpinRot1);
+      const midH = h0 + 0.5 * dtS * vH0;
+      const midVS = vS0 + 0.5 * dtS * scratchSpinRot1.aS;
+      const midVH = Math.max(-MAX_FALL_SPEED_MPS, vH0 + 0.5 * dtS * scratchSpinRot1.aH);
+      rotatingFrameAcceleration(R, omega, midH, midVS, midVH, scratchSpinRot2);
+      const nextVS = vS0 + dtS * scratchSpinRot2.aS;
+      const nextVH = Math.max(-MAX_FALL_SPEED_MPS, vH0 + dtS * scratchSpinRot2.aH);
+      const rEffMid = Math.max(MIN_SPIN_AXIS_CLEARANCE_M, R - midH);
+      const arcScale = R / rEffMid;
+      remS = 0.5 * (vS0 + nextVS) * dtS * arcScale;
+      remU = state.velU * dtS;
+      remH = 0.5 * (vH0 + nextVH) * dtS;
+      state.velS = nextVS;
+      state.velH = nextVH;
     } else {
       if (!state.onSteepSlope) {
         state.velS = wishS;

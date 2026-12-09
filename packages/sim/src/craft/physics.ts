@@ -1,6 +1,6 @@
 // Pure rotating-ring cylindrical kinematics and atmosphere density model
 // (docs/design/01-physics-and-scale.md, docs/tasks/sim-flycycle-and-boost.md).
-import { isEnclosedShell, type RingSpec } from '@arcward/core';
+import { isEnclosedShell, isZeroSpinRing, type RingSpec } from '@arcward/core';
 import { STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import {
   AIR_THICKNESS_1G_M,
@@ -10,26 +10,33 @@ import {
 } from './tuning.ts';
 import type { CraftAccel } from './types.ts';
 
-/** Validated ring gravity in `g` units (defaults safely to 1 g on non-finite or <= 0 inputs). */
-export function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
-  const g = ring?.gravityG;
+/** Validated ring gravity in `g` units (`0` when stopped via isZeroSpinRing; else defaults safely to 1 g on non-finite or <= 0 inputs). */
+export function safeGravityG(
+  ring: (Pick<RingSpec, 'gravityG'> & Partial<Pick<RingSpec, 'spinMps'>>) | null | undefined,
+): number {
+  if (!ring) return 1;
+  if (isZeroSpinRing(ring)) return 0;
+  const g = ring.gravityG;
   return typeof g === 'number' && Number.isFinite(g) && g > 0 ? g : 1;
 }
 
 /** Apparent centrifugal surface gravity on `ring`, m/s^2. */
-export function ringGravityMps2(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
+export function ringGravityMps2(
+  ring: (Pick<RingSpec, 'gravityG'> & Partial<Pick<RingSpec, 'spinMps'>>) | null | undefined,
+): number {
   return safeGravityG(ring) * STANDARD_GRAVITY_MPS2;
 }
 
 /**
  * Angular spin rate `omega` of `ring`, rad/s.
- * Uses `ring.spinMps / ring.radiusM` when both are finite and positive, otherwise derives
- * `sqrt(g / R)` from `ringGravityMps2(ring)` (docs/design/01-physics-and-scale.md).
+ * Uses `ring.spinMps / ring.radiusM` when both are finite and positive, returns `0` when
+ * `isZeroSpinRing(ring)` holds, otherwise derives `sqrt(g / R)` from `ringGravityMps2(ring)`.
  */
 export function ringOmegaRadS(
   ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'> | null | undefined,
 ): number {
   if (!ring || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) return 0;
+  if (isZeroSpinRing(ring)) return 0;
   if (Number.isFinite(ring.spinMps) && ring.spinMps > 0) {
     return ring.spinMps / ring.radiusM;
   }
@@ -73,7 +80,7 @@ export function craftAirThicknessM(
 export function airDensityAt(
   ring:
     | (Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> &
-        Partial<Pick<RingSpec, 'radiusM' | 'shell'>>)
+        Partial<Pick<RingSpec, 'radiusM' | 'shell' | 'spinMps'>>)
     | null
     | undefined,
   heightM: number,
@@ -82,9 +89,11 @@ export function airDensityAt(
   const d0 = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(d0) || d0 <= 0) return 0;
   const h = Number.isFinite(heightM) ? heightM : 0;
-  const g = Math.max(0.1, safeGravityG(ring));
+  const rawG = safeGravityG(ring);
   const topM = craftAirThicknessM(ring);
   if (!(topM > 0) || h >= topM) return 0;
+  if (rawG === 0 && isEnclosedShell(ring)) return d0;
+  const g = Math.max(0.1, rawG);
   const scaleHeightM = EARTH_SCALE_HEIGHT_M / g;
   const base = d0 * Math.exp(-Math.max(0, h) / scaleHeightM);
   if (isEnclosedShell(ring)) return base;

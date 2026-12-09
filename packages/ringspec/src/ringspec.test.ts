@@ -541,4 +541,22 @@ describe('boundary and non-finite guards (#865)', () => {
       }),
     ).toContain('missing atmosphere tintRGB');
   });
+
+  it('normalises and clamps spinMps overrides in corrected without mutating worldgen baseline or ringKey', () => {
+    const base = ringSpecFromName('spin-check', { ringClass: 'oneill' });
+    const zero = ringSpecFromName('spin-check', { ringClass: 'oneill', spinMps: 0 });
+    expect(zero.corrected.spinMps).toBe(0);
+    expect(specProblems(zero.spec)).toEqual([]);
+    expect(ringKey(zero.spec)).toBe(ringKey(base.spec));
+    expect(ringSpecFromName('spin-check', zero.corrected).corrected).toEqual(zero.corrected);
+
+    const over = ringSpecFromName('spin-check', { ringClass: 'oneill', spinMps: 999_999 });
+    expect(over.corrected.spinMps).toBeGreaterThan(base.spec.spinMps);
+    expect(over.corrected.spinMps).toBeLessThan(base.spec.spinMps * 2.01);
+    expect(specProblems(over.spec)).toEqual([]);
+    expect(ringSpecFromName('spin-check', over.corrected).corrected).toEqual(over.corrected);
+
+    const neg = ringSpecFromName('spin-check', { ringClass: 'oneill', spinMps: -25 });
+    expect(neg.corrected.spinMps).toBe(0);
+  });
 });

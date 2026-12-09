@@ -181,6 +181,7 @@ export function makeSkyCameraSetup(
   u: number,
   h: number,
   timeS = 0,
+  spinPhaseOffsetRad = 0,
 ): SkyCameraSetup {
   const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
   const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
@@ -207,11 +208,11 @@ export function makeSkyCameraSetup(
   const wallOverR = isEnclosedShell(ring) ? 1 : wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
-  const spinFrac =
+  const baseSpinRad =
     Number.isFinite(ring.rotationS) && ring.rotationS > 0
-      ? floorMod(safeTimeS / ring.rotationS, 1)
+      ? floorMod(safeTimeS / ring.rotationS, 1) * TWO_PI
       : 0;
-  const spinPhaseRad = spinFrac * TWO_PI;
+  const spinPhaseRad = floorMod(baseSpinRad + finiteOr(spinPhaseOffsetRad, 0), TWO_PI);
   const inertialAngleRad = floorMod(camAngleRad + spinPhaseRad, TWO_PI);
 
   return {
@@ -247,6 +248,7 @@ export function writeSkyCameraUniforms(
   verticalTau: number,
   out: Float32Array,
   offset = 0,
+  spinPhaseOffsetRad = 0,
 ): void {
   const R = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
   const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 1;
@@ -273,11 +275,12 @@ export function writeSkyCameraUniforms(
   const wallOverR = isEnclosedShell(ring) ? 1 : wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
-  const spinFrac =
+  const baseSpinRad =
     Number.isFinite(ring.rotationS) && ring.rotationS > 0
-      ? floorMod(safeTimeS / ring.rotationS, 1)
+      ? floorMod(safeTimeS / ring.rotationS, 1) * TWO_PI
       : 0;
-  const inertialAngleRad = floorMod(camAngleRad + spinFrac * TWO_PI, TWO_PI);
+  const spinPhaseRad = floorMod(baseSpinRad + finiteOr(spinPhaseOffsetRad, 0), TWO_PI);
+  const inertialAngleRad = floorMod(camAngleRad + spinPhaseRad, TWO_PI);
   const rawTint = ring.atmosphere.tintRGB;
   const tintR = Number.isFinite(rawTint[0]) && rawTint[0] >= 0 ? rawTint[0] : 0;
   const tintG = Number.isFinite(rawTint[1]) && rawTint[1] >= 0 ? rawTint[1] : 0;

@@ -5,6 +5,7 @@
 import {
   absS,
   deltaPosS,
+  effectiveSpinGravityG,
   floorMod,
   type Ground,
   hasWindowStrips,
@@ -34,6 +35,7 @@ import {
   JUMP_VELOCITY_MPS,
   RUN_SPEED_MPS,
   resetCapsule,
+  type SpinFrame,
   stepCapsule,
   WALK_SPEED_MPS,
 } from './capsule.ts';
@@ -302,6 +304,7 @@ const scratchFeelStep: TraversalFeelStepOut = {
   useCoyoteGround: false,
   jumpVelocityMps: JUMP_VELOCITY_MPS,
 };
+const scratchSpin: { radiusM: number; omegaRadS: number } = { radiusM: 1, omegaRadS: 0 };
 
 function resetRuntimeOnRingDetach(world: World): void {
   const rt = runtimes.get(world);
@@ -319,14 +322,23 @@ function resetRuntimeOnRingDetach(world: World): void {
 
 function enforceCylinderWalkBounds(capsule: CapsuleState, ring: RingSpec): void {
   const foot = getFootPos(capsule, ring.circumferenceM, scratchFoot);
-  if (isEnclosedShell(ring) && Number.isFinite(ring.widthM) && ring.widthM > 0) {
-    const maxU = Math.max(0, ring.widthM * 0.5 - CAPSULE_RADIUS_M);
-    if (foot.u > maxU) {
-      capsule.localU -= foot.u - maxU;
-      if (capsule.velU > 0) capsule.velU = 0;
-    } else if (foot.u < -maxU) {
-      capsule.localU += -maxU - foot.u;
-      if (capsule.velU < 0) capsule.velU = 0;
+  if (isEnclosedShell(ring)) {
+    if (Number.isFinite(ring.widthM) && ring.widthM > 0) {
+      const maxU = Math.max(0, ring.widthM * 0.5 - CAPSULE_RADIUS_M);
+      if (foot.u > maxU) {
+        capsule.localU -= foot.u - maxU;
+        if (capsule.velU > 0) capsule.velU = 0;
+      } else if (foot.u < -maxU) {
+        capsule.localU += -maxU - foot.u;
+        if (capsule.velU < 0) capsule.velU = 0;
+      }
+    }
+    if (Number.isFinite(ring.radiusM) && ring.radiusM > 2) {
+      const maxH = Math.max(2, ring.radiusM - 2);
+      if (foot.h > maxH) {
+        capsule.localH -= foot.h - maxH;
+        if (capsule.velH > 0) capsule.velH = 0;
+      }
     }
   }
   const shell = shellOf(ring);
@@ -472,7 +484,17 @@ export const system: System = {
     }
 
     const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
-    const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+    const gravityG =
+      Number.isFinite(world.spin.gravityG) && world.spin.gravityG >= 0 ? world.spin.gravityG : 1;
+    let spinFrame: SpinFrame | undefined;
+    if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+      scratchSpin.radiusM = ring.radiusM;
+      scratchSpin.omegaRadS =
+        Number.isFinite(world.spin.omegaRadS) && world.spin.omegaRadS >= 0
+          ? world.spin.omegaRadS
+          : 0;
+      spinFrame = scratchSpin;
+    }
     const reducedMotion = feelEnabled ? isTraversalFeelReducedMotion(world) : false;
     let effectiveJumpPressed = jumpPressed;
     let jumpVelocityMps = JUMP_VELOCITY_MPS;
@@ -523,6 +545,7 @@ export const system: System = {
         effectiveJumpPressed,
         dtS,
         jumpVelocityMps,
+        spinFrame,
       );
     }
 
@@ -570,5 +593,9 @@ export const system: System = {
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;
     rt.lastMode = 'walk';
+    world.spin.effectiveG =
+      Number.isFinite(ring.radiusM) && ring.radiusM > 0
+        ? effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, scratchFoot.h, rt.capsule.velS)
+        : gravityG;
   },
 };

@@ -1,7 +1,7 @@
 // Physical flat-slab / curved-ring Hillaire (2020) atmosphere model for render-atmosphere-hifi.
 // Derives all coefficients from RingSpec + HifiArtDials (docs/tasks/render-atmosphere-hifi.md)
 // and provides closed-form analytic flat-slab transmittance for < 0.5% verification.
-import { isEnclosedShell, type RingSpec } from '@arcward/core';
+import { isEnclosedShell, isZeroSpinRing, type RingSpec } from '@arcward/core';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { DEFAULT_HIFI_ART_DIALS, type HifiArtDials } from './tiers.ts';
 
@@ -93,7 +93,9 @@ export function hifiAtmosParams(
 
   const isVacuum = airThicknessM <= 0 || density <= 0 || haze <= 0;
   const enclosed = isEnclosedShell(ring);
-  const g = Math.max(0.1, Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1);
+  const g = isZeroSpinRing(ring)
+    ? 0.1
+    : Math.max(0.1, Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1);
   const slabRatio = airThicknessM / REF_SLAB_M;
   const rayScaleHeightM = enclosed
     ? Math.max(2000, BASE_RAY_SCALE_M / g)

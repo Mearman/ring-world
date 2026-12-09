@@ -640,4 +640,74 @@ describe('startApp lifecycle and guards (#693)', () => {
     }
     app.stop();
   });
+
+  it('forwards initial ?spin= override to render and sim and updates URL/workers cleanly via setSpin', async () => {
+    cleanupDom = installNodeDomStubs();
+    const workers: FakeWorker[] = [];
+    const factory: WorkerFactory = (kind, index) => {
+      const w = new FakeWorker(kind, index);
+      workers.push(w);
+      return w as unknown as Worker;
+    };
+    const historyUrls: string[] = [];
+    const hist = {
+      state: null,
+      replaceState(_s: unknown, _t: string, url?: string | URL | null) {
+        if (typeof url === 'string') historyUrls.push(url);
+      },
+    };
+
+    const app = startApp({
+      canvas: makeFakeCanvas(),
+      message: makeFakeMessage(),
+      location: { pathname: '/r/spin-demo', search: '?class=oneill&alt=10&spin=100', hash: '' },
+      history: hist,
+      workers: factory,
+      hasWebGPU: true,
+      sharedMemory: false,
+      genWorkers: 1,
+      telemetry: false,
+      reload: null,
+    });
+    expect(await app.started).toBe(true);
+    expect(app.address.overrides.spinMps).toBe(100);
+    expect(app.spin?.spinMps).toBe(100);
+
+    const renderW = workers.find((w) => w.kind === 'render') as FakeWorker;
+    const simW = workers.find((w) => w.kind === 'sim') as FakeWorker;
+    expect(
+      renderW.sent.some(
+        (m) =>
+          (m as { type?: string; spinMps?: number }).type === 'setSpin' &&
+          (m as { spinMps?: number }).spinMps === 100,
+      ),
+    ).toBe(true);
+    expect(
+      simW.sent.some(
+        (m) =>
+          (m as { type?: string; spinMps?: number }).type === 'setSpin' &&
+          (m as { spinMps?: number }).spinMps === 100,
+      ),
+    ).toBe(true);
+
+    const spinEvents: { spinMps: number; gravityG: number; rotationS: number }[] = [];
+    const off = app.onSpinChange?.((s) => spinEvents.push(s));
+
+    app.setSpin?.(0);
+    expect(app.spin?.gravityG).toBe(0);
+    expect(app.spin?.rotationS).toBe(0);
+    expect(app.address.overrides.spinMps).toBe(0);
+    expect(historyUrls.at(-1)).toContain('spin=0');
+    expect(renderW.sent.at(-1)).toMatchObject({ type: 'setSpin', spinMps: 0 });
+    expect(simW.sent.at(-1)).toMatchObject({ type: 'setSpin', spinMps: 0 });
+    expect(spinEvents.at(-1)).toMatchObject({ spinMps: 0, gravityG: 0, rotationS: 0 });
+
+    const nominal = app.spin?.nominalSpinMps ?? 0;
+    app.setSpin?.(nominal);
+    expect(app.address.overrides.spinMps).toBeUndefined();
+    expect(historyUrls.at(-1)).not.toContain('spin=');
+
+    off?.();
+    app.stop();
+  });
 });

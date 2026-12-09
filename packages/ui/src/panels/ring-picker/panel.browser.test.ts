@@ -238,4 +238,29 @@ describe('ring-picker', () => {
     expect(api.callsOf('navigate')).toHaveLength(2);
     expect(switched).toHaveLength(2);
   });
+
+  it('opens Spin drawer without clipping and updates gravity presets cleanly', () => {
+    const { panel, api } = mountFake();
+    const el = panel('ring-picker');
+    const toggle = el.querySelector<HTMLButtonElement>('[data-role="spin-toggle"]');
+    const box = el.querySelector<HTMLElement>('[data-role="spin-panel"]');
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(box?.hidden).toBe(true);
+
+    toggle?.click();
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(box?.hidden).toBe(false);
+    expect(getComputedStyle(box as HTMLElement).display).not.toBe('none');
+
+    el.querySelector<HTMLButtonElement>('[data-spin-preset="2"]')?.click();
+    const calls = api.callsOf('setSpin');
+    expect(calls.length).toBe(1);
+    expect((calls[0]?.[0] as number) > 0).toBe(true);
+    expect(el.querySelector('[data-spin-readout="rimG"]')?.textContent).toBe('2 g');
+
+    el.querySelector<HTMLButtonElement>('[data-spin-preset="0"]')?.click();
+    expect(api.callsOf('setSpin')).toHaveLength(2);
+    expect(api.callsOf('setSpin')[1]?.[0]).toBe(0);
+    expect(el.querySelector('[data-spin-readout="period"]')?.textContent).toBe('stopped');
+  });
 });

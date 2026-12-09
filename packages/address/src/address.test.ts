@@ -270,8 +270,17 @@ describe('round trip', () => {
 
     // Invalid / out-of-range cylinder query values are dropped without losing valid place.
     const bad = ok(
-      '/r/rama?class=rama&art=laser&enclosure=bubble&endcaps=cone&endcapfeatures=spikes&strips=9&windows=0.9&windowdeck=glass&layout=rings&cycle=blink',
+      '/r/rama?class=rama&art=laser&enclosure=bubble&endcaps=cone&endcapfeatures=spikes&strips=9&windows=0.9&windowdeck=glass&layout=rings&cycle=blink&spin=-5',
     );
     expect(bad.overrides).toEqual({ ringClass: 'rama' });
+
+    // ?spin=0 and positive finite spin speeds round-trip canonically after cycle.
+    const zeroSpin = ok('/r/side-seven?class=oneill&spin=0');
+    expect(zeroSpin.overrides).toEqual({ ringClass: 'oneill', spinMps: 0 });
+    expect(formatAddress(zeroSpin)).toBe('/r/side-seven?class=oneill&spin=0');
+
+    const halfSpin = ok('/r/side-seven?spin=120.5432&class=oneill');
+    expect(halfSpin.overrides).toEqual({ ringClass: 'oneill', spinMps: 120.543 });
+    expect(formatAddress(halfSpin)).toBe('/r/side-seven?class=oneill&spin=120.543');
   });
 });

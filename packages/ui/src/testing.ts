@@ -58,6 +58,7 @@ export function fakeApi(over: Partial<UiApi> = {}): FakeApi {
     origin: 'https://arcward.test',
     setTimeScale: rec('setTimeScale'),
     setTimeOfDay: rec('setTimeOfDay'),
+    setSpin: rec('setSpin'),
     setMode: rec('setMode'),
     setFlySpeedLog10: rec('setFlySpeedLog10'),
     debugHop: rec('debugHop'),

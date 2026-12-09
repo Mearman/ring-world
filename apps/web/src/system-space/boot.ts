@@ -3,6 +3,7 @@
 // MessagePort `render-bridge.ts`), and `@arcward/ui` (`UNIVERSE_CHART_*` + `Shift+U` modal toggle).
 import {
   floorMod,
+  isZeroSpinRing,
   PROTOCOL_VERSION,
   type RingPos,
   type RingSpec,
@@ -134,8 +135,14 @@ function computeStarPosInto(
   outPos: [number, number, number],
 ): number {
   const safeTimeS = Number.isFinite(clockTimeS) ? clockTimeS : 0;
-  const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
-  const ringPhaseRad = floorMod((floorMod(safeTimeS, rotS) / rotS) * TWO_PI, TWO_PI);
+  let ringPhaseRad = 0;
+  if (
+    !isZeroSpinRing(ring) &&
+    !(ring.spinMps === 0 && !(Number.isFinite(ring.rotationS) && ring.rotationS > 0))
+  ) {
+    const rotS = Number.isFinite(ring.rotationS) && ring.rotationS > 0 ? ring.rotationS : 1;
+    ringPhaseRad = floorMod((floorMod(safeTimeS, rotS) / rotS) * TWO_PI, TWO_PI);
+  }
   const circ =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 1;
   const safeTs0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;

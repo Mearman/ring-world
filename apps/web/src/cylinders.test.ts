@@ -86,4 +86,33 @@ describe('apps/web cylinder address, hot-swap clamp, and audio atmosphere integr
       expect(computeTransitAirDensity(spec, spec.radiusM)).toBe(0);
     }
   });
+
+  it('preserves ?spin= override across addressFromView/formatAddress/parseAddress while keeping geological baseline spec intact', () => {
+    const parsed = parseAddress('/r/oneill-spin?class=oneill&spin=100');
+    expect('error' in parsed).toBe(false);
+    if ('error' in parsed) throw new Error('unexpected parse error');
+
+    const baseline = buildRing('oneill-spin', { ringClass: 'oneill' }).spec;
+    const { spec, corrected } = buildRing(parsed.ring, parsed.overrides);
+    expect(corrected.spinMps).toBe(100);
+    expect(spec.spinMps).toBe(baseline.spinMps);
+    expect(spec.gravityG).toBe(baseline.gravityG);
+
+    const place = placeFromAddress(spec, { ...parsed, overrides: corrected });
+    expect(place).not.toBeNull();
+    if (!place) throw new Error('expected placement');
+
+    const addr = addressFromView(
+      spec,
+      { ...parsed, overrides: corrected },
+      { pos: place.pos, look: place.look, timeS: timeForT(spec, place.pos, 0.25) },
+    );
+    const formatted = formatAddress(addr);
+    expect(formatted).toContain('spin=100');
+    const reparsed = parseAddress(formatted);
+    expect('error' in reparsed).toBe(false);
+    if (!('error' in reparsed)) {
+      expect(reparsed.overrides.spinMps).toBe(100);
+    }
+  });
 });

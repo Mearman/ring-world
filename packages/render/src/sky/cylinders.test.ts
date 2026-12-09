@@ -15,7 +15,12 @@ import { effectiveCloudLayerForRing, STAND_IN_LAYER } from '../clouds/model.ts';
 import { buildTerrainShaderWgsl } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
 import { WATER_SHADER_WGSL } from '../water/pass.ts';
-import { ringAirThicknessM, writeSkyShellUniforms } from './geometry.ts';
+import {
+  makeSkyCameraSetup,
+  ringAirThicknessM,
+  writeSkyCameraUniforms,
+  writeSkyShellUniforms,
+} from './geometry.ts';
 import { createSkyPass, SKY_SHADER_WGSL } from './pass.ts';
 
 function cylinderSpec(
@@ -408,5 +413,59 @@ describe('parametric cylinder rendering helpers, shaders, and passes', () => {
       hifiSky.destroy();
       atmosPrep.destroy();
     }
+  });
+
+  it('keeps sky inertial spin phase continuous across live spin changes and updates atmos scale height', () => {
+    const spec = cylinderSpec('oneill');
+    const twoPi = 2 * Math.PI;
+    const tChange = 300;
+
+    // Spin at 1 g until t = 300 s, then double spin speed (4 g) while preserving instantaneous angle.
+    const setup1 = makeSkyCameraSetup(spec, 0, 128, 0, 2, tChange, 0);
+    const fasterSpinMps = spec.spinMps * 2;
+    const fasterSpec = {
+      ...spec,
+      spinMps: fasterSpinMps,
+      gravityG: (fasterSpinMps * fasterSpinMps) / (spec.radiusM * 9.80665),
+      rotationS: spec.circumferenceM / fasterSpinMps,
+    };
+    const newBaseSpin = ((((tChange / fasterSpec.rotationS) % 1) + 1) % 1) * twoPi;
+    const offset = (((setup1.spinPhaseRad - newBaseSpin) % twoPi) + twoPi) % twoPi;
+
+    const setup2 = makeSkyCameraSetup(fasterSpec, 0, 128, 0, 2, tChange, offset);
+    const diffAtChange = Math.abs(
+      Math.atan2(
+        Math.sin(setup2.inertialAngleRad - setup1.inertialAngleRad),
+        Math.cos(setup2.inertialAngleRad - setup1.inertialAngleRad),
+      ),
+    );
+    expect(diffAtChange).toBeLessThan(1e-6);
+
+    const out = new Float32Array(16);
+    writeSkyCameraUniforms(fasterSpec, 0, 128, 0, 2, tChange, 0.1, out, 0, offset);
+    expect(out[15]).toBeCloseTo(setup2.inertialAngleRad, 5);
+
+    // Stopping spin to 0 g and checking writeSkyCameraUniforms freezes starfield at offset.
+    const stoppedSpec = { ...spec, spinMps: 0, gravityG: 0, rotationS: 0 };
+    writeSkyCameraUniforms(
+      stoppedSpec,
+      0,
+      128,
+      0,
+      2,
+      tChange + 120,
+      0.1,
+      out,
+      0,
+      setup1.spinPhaseRad,
+    );
+    expect(out[15]).toBeCloseTo(setup1.inertialAngleRad, 5);
+
+    // Atmosphere scale heights scale inversely with gravityG, with smooth 0 g lower bound.
+    const p1 = hifiAtmosParams(spec);
+    const p4 = hifiAtmosParams(fasterSpec);
+    const p0 = hifiAtmosParams(stoppedSpec);
+    expect(p4.rayScaleHeightM).toBeLessThan(p1.rayScaleHeightM);
+    expect(p0.rayScaleHeightM).toBeGreaterThan(p1.rayScaleHeightM);
   });
 });

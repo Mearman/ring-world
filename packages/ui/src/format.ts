@@ -110,6 +110,23 @@ export function formatGravity(g: number): string {
   return `${Number(g.toFixed(2))} g`;
 }
 
+/** Tangential rim speed in m/s or km/s. */
+export function formatSpinSpeed(mps: number): string {
+  if (!Number.isFinite(mps)) return '—';
+  if (mps <= 0) return '0 m/s';
+  if (Math.abs(mps) < 1000) return `${sig(mps)} m/s`;
+  return `${sig(mps / 1000)} km/s`;
+}
+
+/** Rotation rate in revolutions per minute (rpm). */
+export function formatRpm(rpm: number): string {
+  if (!Number.isFinite(rpm)) return '—';
+  if (rpm <= 0) return '0 rpm';
+  if (rpm < 0.001) return `${rpm.toExponential(1)} rpm`;
+  if (rpm < 10) return `${Number(rpm.toFixed(2))} rpm`;
+  return `${sig(rpm)} rpm`;
+}
+
 /** A time scale: ×1, ×250, ×100,000; 0 (or non-finite / negative) is "paused". */
 export function formatScale(x: number): string {
   if (!Number.isFinite(x) || x <= 0) return 'paused';

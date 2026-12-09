@@ -449,7 +449,9 @@ export class SkyPass implements RenderPass {
     }
 
     this.#flushRetired();
-    const ring = ctx.ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const ring = hifiCtx.spinRing ?? ctx.ring;
+    const spinPhaseOffsetRad = hifiCtx.spinPhaseOffsetRad ?? 0;
     const timeS = ctx.timeS ?? ctx.view.timeS;
     if (
       !ring ||
@@ -499,6 +501,7 @@ export class SkyPass implements RenderPass {
       verticalTau,
       d,
       0,
+      spinPhaseOffsetRad,
     );
     d[16] = this.#overviewWidth;
     d[17] = this.#overviewHeight;

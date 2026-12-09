@@ -163,11 +163,43 @@ const flag: FeatureFlag = {
           let lastViewPos = lastPos;
           let lastViewMs = -1;
           let suppressSpeedUntilMs = 0;
-          const dayLen = dayLengthS(liveSpec);
           const presets = Object.keys(ringPresets).map((id) => ({
             id,
             name: labelPreset(id),
           }));
+
+          const makeUiRing = (s: RingSpec, effG?: number) => {
+            const sp = app.spin;
+            const useSpin = sp && app.spec === s;
+            const spinMps = useSpin ? sp.spinMps : s.spinMps;
+            const nominalSpinMps = useSpin ? sp.nominalSpinMps : s.spinMps;
+            const gravityG = useSpin ? sp.gravityG : s.gravityG;
+            const rotationS = useSpin ? sp.rotationS : s.rotationS;
+            const effectiveG = effG !== undefined && Number.isFinite(effG) ? effG : gravityG;
+            return {
+              name: app.address.ring,
+              ringClass: s.ringClass,
+              radiusM: s.radiusM,
+              widthM: s.widthM,
+              dayLengthS: dayLengthS(s),
+              gravityG,
+              spinMps,
+              nominalSpinMps,
+              rotationS,
+              effectiveG,
+              spectacles: ringSpectacles(s),
+              ...shellAndLightMeta(s),
+              ...(explore.enabled
+                ? {
+                    circumferenceM: s.circumferenceM,
+                    totalSectors: totalRingSectors(s),
+                  }
+                : {}),
+            };
+          };
+          let lastReportedSpinMps = app.spin?.spinMps ?? liveSpec.spinMps;
+          let lastReportedGravityG = app.spin?.gravityG ?? liveSpec.gravityG;
+          let lastReportedEffectiveG = lastReportedGravityG;
 
           const craftBridge = craftUiApi(app);
           const ui = uiPkg.mountUi(root, {
@@ -188,22 +220,7 @@ const flag: FeatureFlag = {
             telemetry: app.hub.telemetry,
             arrival,
             initial: {
-              ring: {
-                name: app.address.ring,
-                ringClass: liveSpec.ringClass,
-                radiusM: liveSpec.radiusM,
-                widthM: liveSpec.widthM,
-                dayLengthS: dayLen,
-                gravityG: liveSpec.gravityG,
-                spectacles: ringSpectacles(liveSpec),
-                ...shellAndLightMeta(liveSpec),
-                ...(explore.enabled
-                  ? {
-                      circumferenceM: liveSpec.circumferenceM,
-                      totalSectors: totalRingSectors(liveSpec),
-                    }
-                  : {}),
-              },
+              ring: makeUiRing(liveSpec),
               address: app.address,
               dayFraction: app.address.t ?? DEFAULT_START_DAY_FRACTION,
               timeScale: 1,
@@ -223,6 +240,10 @@ const flag: FeatureFlag = {
             },
             setMode(mode) {
               app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode });
+            },
+            setSpin(spinMps) {
+              if (!Number.isFinite(spinMps)) return;
+              app.setSpin?.(spinMps);
             },
             exitPointerLock() {
               app.exitPointerLock();
@@ -308,6 +329,17 @@ const flag: FeatureFlag = {
           explore.attach(ui);
           app.hub.addSink(ui.sink);
           cleanups.push(() => app.hub.removeSink(ui.sink));
+          const offSpin = app.onSpinChange?.((s) => {
+            if (stopped) return;
+            lastReportedSpinMps = s.spinMps;
+            lastReportedGravityG = s.gravityG;
+            lastReportedEffectiveG = s.gravityG;
+            ui.update({
+              ring: makeUiRing(curSpec(), s.gravityG),
+              address: app.address,
+            });
+          });
+          if (offSpin) cleanups.push(offSpin);
           const offView = app.sim?.on('view', (m) => {
             if (
               stopped ||
@@ -340,7 +372,29 @@ const flag: FeatureFlag = {
             lastViewPos = m.pos;
             lastPos = m.pos;
             const address = addressFromView(activeSpec, app.address, m);
+            let nextRing: ReturnType<typeof makeUiRing> | undefined;
+            if (m.spinMps !== undefined || m.gravityG !== undefined || m.effectiveG !== undefined) {
+              const nextSpin = m.spinMps ?? lastReportedSpinMps;
+              const nextRimG = m.gravityG ?? lastReportedGravityG;
+              const nextEffG = m.effectiveG ?? nextRimG;
+              if (
+                Math.abs(nextSpin - lastReportedSpinMps) > 0.5 ||
+                Math.abs(nextRimG - lastReportedGravityG) > 0.005 ||
+                Math.abs(nextEffG - lastReportedEffectiveG) > 0.005 ||
+                (lastReportedSpinMps === 0) !== (nextSpin === 0)
+              ) {
+                lastReportedSpinMps = nextSpin;
+                lastReportedGravityG = nextRimG;
+                lastReportedEffectiveG = nextEffG;
+                nextRing = {
+                  ...makeUiRing(activeSpec, nextEffG),
+                  spinMps: nextSpin,
+                  gravityG: nextRimG,
+                };
+              }
+            }
             ui.update({
+              ...(nextRing ? { ring: nextRing } : {}),
               address,
               dayFraction: dayFractionAt(activeSpec, absS(m.pos), m.timeS),
               mode: m.mode,
@@ -356,23 +410,11 @@ const flag: FeatureFlag = {
             const nextPos = u.altM !== undefined ? { ...u.spawn, h: u.altM } : u.spawn;
             lastViewPos = nextPos;
             lastPos = nextPos;
+            lastReportedSpinMps = app.spin?.spinMps ?? u.spec.spinMps;
+            lastReportedGravityG = app.spin?.gravityG ?? u.spec.gravityG;
+            lastReportedEffectiveG = lastReportedGravityG;
             ui.update({
-              ring: {
-                name: u.address.ring,
-                ringClass: u.spec.ringClass,
-                radiusM: u.spec.radiusM,
-                widthM: u.spec.widthM,
-                dayLengthS: dayLengthS(u.spec),
-                gravityG: u.spec.gravityG,
-                spectacles: ringSpectacles(u.spec),
-                ...shellAndLightMeta(u.spec),
-                ...(explore.enabled
-                  ? {
-                      circumferenceM: u.spec.circumferenceM,
-                      totalSectors: totalRingSectors(u.spec),
-                    }
-                  : {}),
-              },
+              ring: makeUiRing(u.spec),
               address: u.address,
               dayFraction: dayFractionAt(u.spec, absS(u.spawn), u.timeS),
             });

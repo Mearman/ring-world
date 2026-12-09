@@ -14,6 +14,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelBodyWgsl from './froxel.wgsl?raw';
@@ -121,7 +122,7 @@ export class AtmosphereHifiPass implements RenderPass {
   #isVacuum = false;
 
   // Keys to avoid redundant static LUT, Sky-View, and SkyLight dispatches on steady frames.
-  readonly #lastStaticKey = new Float64Array(11);
+  readonly #lastStaticKey = new Float64Array(12);
   readonly #lastSkyViewKey = new Float64Array(5);
   readonly #lastSkyLightKey = new Float64Array(8);
   readonly #uniformData = new Float32Array(HIFI_ATMOS_UNIFORM_FLOATS);
@@ -570,7 +571,8 @@ export class AtmosphereHifiPass implements RenderPass {
       return;
     }
 
-    const ring = ctx.ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const ring = hifiCtx.spinRing ?? ctx.ring;
     const timeS = ctx.timeS ?? ctx.view.timeS;
     if (
       !ring ||
@@ -626,7 +628,7 @@ export class AtmosphereHifiPass implements RenderPass {
     }
 
     const packed = packHifiAtmosUniforms(
-      ctx.ring,
+      ring,
       this.#dials,
       cfg,
       ctx.view.ts0,
@@ -661,7 +663,8 @@ export class AtmosphereHifiPass implements RenderPass {
       sk[7] !== p.starRadiance[0] ||
       sk[8] !== p.starRadiance[1] ||
       sk[9] !== p.starRadiance[2] ||
-      sk[10] !== cfg.transmittanceSteps;
+      sk[10] !== cfg.transmittanceSteps ||
+      sk[11] !== p.rayScaleHeightM;
 
     let copySkyLight = false;
     const cp = ctx.encoder.beginComputePass(this.#computePassDesc);
@@ -686,6 +689,7 @@ export class AtmosphereHifiPass implements RenderPass {
         sk[8] = p.starRadiance[1];
         sk[9] = p.starRadiance[2];
         sk[10] = cfg.transmittanceSteps;
+        sk[11] = p.rayScaleHeightM;
         this.#lutDirty = false;
         this.#skyViewDirty = true;
         this.#skyLightDirty = true;

@@ -1,18 +1,29 @@
 // Ring picker: switch class preset, start a new world with a random name, and the ring's facts.
 import { formatAddress, randomRingName } from '@arcward/address';
-import type {
-  ArtificialLightKind,
-  EnclosureKind,
-  EndcapFeatures,
-  EndcapShape,
-  LinearStripCycleMode,
-  MacroLayoutKind,
-  RingOverrides,
-  WindowDeckMode,
-  WorldAddress,
+import {
+  type ArtificialLightKind,
+  type EnclosureKind,
+  type EndcapFeatures,
+  type EndcapShape,
+  type LinearStripCycleMode,
+  MAX_SPIN_GRAVITY_G,
+  type MacroLayoutKind,
+  type RingOverrides,
+  spinGravityG,
+  spinRotationPeriodS,
+  spinRpmFromSpeed,
+  spinSpeedForGravity,
+  type WindowDeckMode,
+  type WorldAddress,
 } from '@arcward/core';
 import { collapsibleHeader, h, setText, uid } from '../../dom.ts';
-import { formatDuration, formatGravity, formatLength } from '../../format.ts';
+import {
+  formatDuration,
+  formatGravity,
+  formatLength,
+  formatRpm,
+  formatSpinSpeed,
+} from '../../format.ts';
 import type { Panel, UiApi } from '../../types.ts';
 import {
   computeOrreryGeometry,
@@ -91,6 +102,44 @@ export const RING_PICKER_CSS = `
   text-align: right;
   font-variant-numeric: tabular-nums;
   font-size: 0.9em;
+}
+.aw-p-ring-picker .aw-spin-panel {
+  margin-top: 0.65em;
+  padding-top: 0.55em;
+  border-top: 1px solid var(--aw-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+}
+.aw-p-ring-picker .aw-spin-panel[hidden] {
+  display: none;
+}
+.aw-p-ring-picker .aw-spin-row {
+  gap: 0.4em;
+  align-items: center;
+}
+.aw-p-ring-picker .aw-spin-row > label {
+  min-width: 4.5em;
+  font-size: 0.9em;
+}
+.aw-p-ring-picker .aw-spin-row > input[type="range"] {
+  min-height: 24px;
+  cursor: pointer;
+}
+.aw-p-ring-picker .aw-spin-row > output {
+  min-width: 3.4em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9em;
+}
+.aw-p-ring-picker .aw-spin-presets {
+  flex-wrap: wrap;
+  gap: 0.25em;
+}
+.aw-p-ring-picker .aw-spin-presets button {
+  padding: 0.12em 0.45em;
+  min-height: max(24px, 1.85em);
+  font-size: 0.85em;
 }
 .aw-p-ring-picker input.aw-keep-view {
   -webkit-appearance: none;
@@ -597,6 +646,96 @@ const panel: Panel = {
     );
     shellBox.hidden = true;
 
+    let spinOpen = false;
+    const spinPanelId = uid('spin');
+    const spinBtn = h(
+      'button',
+      {
+        type: 'button',
+        'aria-expanded': 'false',
+        'aria-controls': spinPanelId,
+        'data-role': 'spin-toggle',
+        style:
+          'padding:0.12em 0.42em;min-height:24px;flex:0 0 auto;text-transform:none;letter-spacing:normal;font-weight:500',
+        title: 'Control ring spin rate and simulated centrifugal gravity (0–4 g)',
+      },
+      'Spin',
+    );
+    const spinSliderId = uid('spin-gravity');
+    const spinSlider = h('input', {
+      id: spinSliderId,
+      type: 'range',
+      min: '0',
+      max: String(MAX_SPIN_GRAVITY_G),
+      step: '0.01',
+      value: '1',
+      class: 'aw-grow',
+      'data-spin-control': 'gravity',
+    });
+    const spinGravityOut = h('output', { for: spinSliderId, 'data-spin-output': 'gravity' }, '1 g');
+
+    const SPIN_PRESETS: readonly (readonly [string, string, number | 'reset'])[] = [
+      ['0', '0 g', 0],
+      ['0.17', '0.17 g', 0.17],
+      ['0.5', '0.5 g', 0.5],
+      ['1', '1 g', 1],
+      ['2', '2 g', 2],
+      ['reset', 'Reset', 'reset'],
+    ];
+    const spinPresetButtons = SPIN_PRESETS.map(([id, label, value]) => ({
+      value,
+      btn: h(
+        'button',
+        {
+          type: 'button',
+          'data-spin-preset': id,
+          ...(value === 'reset' ? {} : { 'aria-pressed': 'false' }),
+        },
+        label,
+      ),
+    }));
+
+    const spinSpeedReadout = h('span', { 'data-spin-readout': 'speed' }, '—');
+    const spinRpmReadout = h('span', { 'data-spin-readout': 'rpm' }, '—');
+    const spinPeriodReadout = h('span', { 'data-spin-readout': 'period' }, '—');
+    const spinRimGReadout = h('span', { 'data-spin-readout': 'rimG' }, '—');
+    const spinLocalGReadout = h('span', { 'data-spin-readout': 'localG' }, '—');
+    const makeSpinStatRow = (label: string, valEl: HTMLElement) =>
+      h(
+        'div',
+        {
+          class: 'aw-row',
+          style: 'justify-content:space-between;font-size:0.9em;font-variant-numeric:tabular-nums',
+        },
+        h('span', {}, label),
+        valEl,
+      );
+
+    const spinBox = h(
+      'div',
+      {
+        id: spinPanelId,
+        class: 'aw-spin-panel',
+        role: 'region',
+        'aria-label': 'Spin and gravity',
+        'data-role': 'spin-panel',
+      },
+      h(
+        'div',
+        { class: 'aw-row aw-spin-row' },
+        h('label', { for: spinSliderId }, 'Gravity'),
+        spinSlider,
+        spinGravityOut,
+      ),
+      h('div', { class: 'aw-row aw-spin-presets' }, ...spinPresetButtons.map((entry) => entry.btn)),
+      makeSpinStatRow('Rim speed', spinSpeedReadout),
+      makeSpinStatRow('Spin rate', spinRpmReadout),
+      makeSpinStatRow('Period', spinPeriodReadout),
+      makeSpinStatRow('Rim g', spinRimGReadout),
+      makeSpinStatRow('Local g', spinLocalGReadout),
+    );
+    spinBox.hidden = true;
+
     const facts = {
       radius: h('dd'),
       width: h('dd'),
@@ -632,6 +771,7 @@ const panel: Panel = {
       orreryBox,
       tourBox,
       shellBox,
+      spinBox,
     );
     const header = collapsibleHeader('Ring', body);
     header.heading.style.alignItems = 'center';
@@ -644,7 +784,7 @@ const panel: Panel = {
     header.button.addEventListener('click', () => {
       if (!destroyed && header.isExpanded()) api.releaseGameInput?.();
     });
-    header.heading.append(shellBtn, orreryBtn);
+    header.heading.append(spinBtn, shellBtn, orreryBtn);
     el.append(header.heading, body);
 
     const syncTourUi = () => {
@@ -728,8 +868,77 @@ const panel: Panel = {
 
     let returnTourFocusEl: HTMLElement | null = null;
     let returnShellFocusEl: HTMLElement | null = null;
+    let returnSpinFocusEl: HTMLElement | null = null;
     const canFocus = (node: HTMLElement | null): node is HTMLElement =>
       Boolean(node?.isConnected && typeof node.focus === 'function' && !el.hidden);
+
+    const syncSpinUi = () => {
+      const r = state.ring;
+      const curSpin =
+        typeof r.spinMps === 'number' && Number.isFinite(r.spinMps) && r.spinMps >= 0
+          ? r.spinMps
+          : spinSpeedForGravity(r.radiusM, r.gravityG);
+      const rimG =
+        curSpin > 0 && Number.isFinite(r.radiusM) && r.radiusM > 0
+          ? spinGravityG(r.radiusM, curSpin)
+          : r.spinMps === 0
+            ? 0
+            : Number.isFinite(r.gravityG) && r.gravityG >= 0
+              ? r.gravityG
+              : 1;
+      const localG =
+        typeof r.effectiveG === 'number' && Number.isFinite(r.effectiveG) ? r.effectiveG : rimG;
+      const rpm =
+        Number.isFinite(r.radiusM) && r.radiusM > 0 ? spinRpmFromSpeed(r.radiusM, curSpin) : 0;
+      const rotS =
+        typeof r.rotationS === 'number' && Number.isFinite(r.rotationS) && r.rotationS >= 0
+          ? r.rotationS
+          : Number.isFinite(r.radiusM) && r.radiusM > 0
+            ? spinRotationPeriodS(2 * Math.PI * r.radiusM, curSpin)
+            : 0;
+      const sliderVal = Math.min(MAX_SPIN_GRAVITY_G, Math.max(0, Math.round(rimG * 100) / 100));
+      if (doc.activeElement !== spinSlider) {
+        spinSlider.value = String(sliderVal);
+      }
+      setText(spinGravityOut, formatGravity(rimG));
+      setText(spinSpeedReadout, formatSpinSpeed(curSpin));
+      setText(spinRpmReadout, formatRpm(rpm));
+      setText(spinPeriodReadout, curSpin <= 0 || rotS <= 0 ? 'stopped' : formatDuration(rotS));
+      setText(spinRimGReadout, formatGravity(rimG));
+      setText(spinLocalGReadout, formatGravity(localG));
+      for (const entry of spinPresetButtons) {
+        if (entry.value === 'reset') continue;
+        entry.btn.setAttribute(
+          'aria-pressed',
+          Math.abs(rimG - entry.value) < 0.015 ? 'true' : 'false',
+        );
+      }
+    };
+
+    const applySpinTarget = (targetSpin: number, targetG: number) => {
+      if (destroyed) return;
+      const r = state.ring;
+      const curNom =
+        typeof r.nominalSpinMps === 'number' && Number.isFinite(r.nominalSpinMps)
+          ? r.nominalSpinMps
+          : spinSpeedForGravity(r.radiusM, 1);
+      const rotS =
+        Number.isFinite(r.radiusM) && r.radiusM > 0
+          ? spinRotationPeriodS(2 * Math.PI * r.radiusM, targetSpin)
+          : 0;
+      set({
+        ring: {
+          ...r,
+          spinMps: targetSpin,
+          nominalSpinMps: curNom,
+          gravityG: targetG,
+          rotationS: rotS,
+          effectiveG: targetG,
+        },
+      });
+      syncSpinUi();
+      api.setSpin?.(targetSpin);
+    };
 
     const setTourOpen = (next: boolean) => {
       if (destroyed) return;
@@ -759,6 +968,59 @@ const panel: Panel = {
       e.stopPropagation();
       setTourOpen(false);
     });
+
+    const setSpinOpen = (next: boolean) => {
+      if (destroyed) return;
+      const active = doc.activeElement as HTMLElement | null;
+      const hadFocusInside = Boolean(active && spinBox.contains(active));
+      if (next && !spinOpen) {
+        returnSpinFocusEl =
+          active && typeof active.focus === 'function' && active !== doc.body ? active : spinBtn;
+        releaseControlsForOverlay(api, doc);
+        if (!header.isExpanded()) header.setExpanded(true);
+        syncSpinUi();
+      }
+      spinOpen = next;
+      spinBtn.setAttribute('aria-expanded', spinOpen ? 'true' : 'false');
+      spinBox.hidden = !spinOpen;
+      if (!next && hadFocusInside) {
+        const target = canFocus(returnSpinFocusEl) ? returnSpinFocusEl : spinBtn;
+        returnSpinFocusEl = null;
+        if (canFocus(target)) target.focus();
+      } else if (!next) {
+        returnSpinFocusEl = null;
+      }
+    };
+    spinBtn.addEventListener('click', () => setSpinOpen(!spinOpen));
+    spinBox.addEventListener('keydown', (e) => {
+      if (destroyed || !spinOpen || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setSpinOpen(false);
+    });
+    spinSlider.addEventListener('input', () => {
+      if (destroyed) return;
+      const g = Math.min(
+        MAX_SPIN_GRAVITY_G,
+        Math.max(0, Math.round((Number(spinSlider.value) || 0) * 100) / 100),
+      );
+      const targetSpin = spinSpeedForGravity(state.ring.radiusM, g);
+      applySpinTarget(targetSpin, g);
+    });
+    for (const entry of spinPresetButtons) {
+      entry.btn.addEventListener('click', () => {
+        if (destroyed) return;
+        const r = state.ring;
+        const targetSpin =
+          entry.value === 'reset'
+            ? typeof r.nominalSpinMps === 'number' && Number.isFinite(r.nominalSpinMps)
+              ? r.nominalSpinMps
+              : spinSpeedForGravity(r.radiusM, 1)
+            : spinSpeedForGravity(r.radiusM, entry.value);
+        const targetG = entry.value === 'reset' ? spinGravityG(r.radiusM, targetSpin) : entry.value;
+        applySpinTarget(targetSpin, targetG);
+      });
+    }
 
     const setShellOpen = (next: boolean) => {
       if (destroyed) return;
@@ -828,6 +1090,9 @@ const panel: Panel = {
         enclosure: enc,
         stripCount: sc,
         macroLayout: ml,
+        ...(state.address.overrides?.spinMps !== undefined
+          ? { spinMps: state.address.overrides.spinMps }
+          : {}),
       };
       if (lVal === 'squares' || lVal === 'orbital') {
         overrides.light = lVal;
@@ -965,6 +1230,11 @@ const panel: Panel = {
         if (changed.size === 0 || changed.has('ring') || (changed.has('address') && !shellOpen)) {
           syncShellFromState();
         }
+        if (changed.size === 0 || changed.has('ring') || changed.has('address')) {
+          syncSpinUi();
+        }
+        spinBtn.setAttribute('aria-expanded', spinOpen ? 'true' : 'false');
+        spinBox.hidden = !spinOpen;
         shellBtn.setAttribute('aria-expanded', shellOpen ? 'true' : 'false');
         shellBox.hidden = !shellOpen;
         if (
@@ -982,6 +1252,7 @@ const panel: Panel = {
         destroyed = true;
         returnTourFocusEl = null;
         returnShellFocusEl = null;
+        returnSpinFocusEl = null;
         if (styleAcquired) {
           styleAcquired = false;
           releaseStyle(doc);

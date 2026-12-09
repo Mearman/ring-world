@@ -8,7 +8,7 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { copyPos } from '../core/world.ts';
+import { activeSpinRing, copyPos } from '../core/world.ts';
 import { isCraftControllingView } from '../craft/control.ts';
 import { EYE_HEIGHT_M, isFiniteRingPos } from '../player/capsule.ts';
 import { getPlayerState, isFullRingSpec } from '../player/system.ts';
@@ -298,13 +298,14 @@ export const system: System = {
       wrapPos(scratchSamplePos, C);
     }
 
+    const physRing = activeSpinRing(world) ?? ring;
     maybeRefreshColumns(rt, world, scratchSamplePos, ringChanged);
     const groundH = safeGroundHeight(ground, scratchSamplePos);
     const rawAgl = scratchSamplePos.h - groundH;
     const aglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
 
     evaluateThermalField(
-      ring,
+      physRing,
       scratchSamplePos,
       aglM,
       world.clock?.timeS ?? 0,
@@ -339,7 +340,8 @@ export const system: System = {
       scratchControls.pitch = view.pitch;
       scratchControls.reducedMotion = rt.reducedMotion;
 
-      stepThermalGlide(rt.glider, ring, ground, water, rt.sample, scratchControls, dtS);
+      stepThermalGlide(rt.glider, physRing, ground, water, rt.sample, scratchControls, dtS);
+      world.spin.effectiveG = rt.glider.effectiveG;
 
       if (rt.glider.active && plungedIntoDeepWater(rt.glider.pos, rt.glider.velH, water)) {
         endGlide(rt, 'water');
@@ -405,7 +407,8 @@ export const system: System = {
       scratchControls.pitch = view.pitch;
       scratchControls.reducedMotion = rt.reducedMotion;
 
-      stepThermalGlide(rt.glider, ring, ground, water, rt.sample, scratchControls, dtS);
+      stepThermalGlide(rt.glider, physRing, ground, water, rt.sample, scratchControls, dtS);
+      world.spin.effectiveG = rt.glider.effectiveG;
       rt.glider.discontinuity = true;
 
       view.pos.ts0 = rt.glider.pos.ts0;

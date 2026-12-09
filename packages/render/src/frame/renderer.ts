@@ -12,11 +12,14 @@
 // command buffer) are the only exceptions.
 import {
   ART_DIAL_DEFAULTS,
+  applySpinToRingSpec,
   CRAFT_FLAG,
   type CraftTelemetry,
+  clampSpinSpeedMps,
   emptyInputState,
   emptyViewState,
   FRAME_UNIFORMS_BYTES,
+  floorMod,
   frameMetric,
   type InputState,
   PASS_ORDER,
@@ -216,6 +219,8 @@ export class Renderer {
   #timer: GpuTimer | null = null;
   #passes: RenderPass[] = [];
   #ring: RingSpec | null = null;
+  #spinRing: RingSpec | null = null;
+  #spinPhaseOffsetRad = 0;
   #quality: Quality;
   #lastTick = -1;
   #tickArrivalMs = 0;
@@ -271,6 +276,8 @@ export class Renderer {
       postToneMapHooks: undefined,
       postToneMapHooksRan: false,
       artDials: this.uniforms.artDials,
+      spinRing: undefined,
+      spinPhaseOffsetRad: 0,
     };
   }
 
@@ -328,10 +335,43 @@ export class Renderer {
       this.#pendingHistoryReset = true;
     }
     this.#ring = ring;
+    this.#spinRing = null;
+    this.#spinPhaseOffsetRad = 0;
     if (!this.#gpu) return;
     if (first) void this.#initPasses(this.#setupGen);
     // A copy: a pass that throws is removed from #passes while we go round.
     else for (const p of this.#passes.slice()) this.#guard(p, () => p.setRing(ring), 'setRing');
+  }
+
+  get activeSpinRing(): RingSpec | null {
+    return this.#spinRing ?? this.#ring;
+  }
+
+  get spinPhaseOffsetRad(): number {
+    return this.#spinPhaseOffsetRad;
+  }
+
+  /** Updates live spin speed (m/s) without rebuilding geometry passes while keeping sky phase continuous. */
+  setSpin(spinMps: number): void {
+    if (!this.#ring) return;
+    const curRing = this.#spinRing ?? this.#ring;
+    const timeS = Number.isFinite(this.view.timeS) ? this.view.timeS : 0;
+    const clamped = clampSpinSpeedMps(this.#ring.radiusM, spinMps);
+    const oldRotS =
+      Number.isFinite(curRing.rotationS) && curRing.rotationS > 0 ? curRing.rotationS : 0;
+    const twoPi = 2 * Math.PI;
+    const curSpinAngle = floorMod(
+      this.#spinPhaseOffsetRad + (oldRotS > 0 ? (timeS / oldRotS) * twoPi : 0),
+      twoPi,
+    );
+    const nextRing = applySpinToRingSpec(curRing, clamped, timeS);
+    const newRotS =
+      Number.isFinite(nextRing.rotationS) && nextRing.rotationS > 0 ? nextRing.rotationS : 0;
+    this.#spinPhaseOffsetRad = floorMod(
+      curSpinAngle - (newRotS > 0 ? (timeS / newRotS) * twoPi : 0),
+      twoPi,
+    );
+    this.#spinRing = nextRing;
   }
 
   setQuality(q: Quality): void {
@@ -601,8 +641,9 @@ export class Renderer {
       this.#toCamera.fill(0);
     }
 
+    const activeRing = this.#spinRing ?? ring;
     const ui = this.#uniformInputs;
-    ui.ring = ring;
+    ui.ring = activeRing;
     ui.width = width;
     ui.height = height;
     ui.outputWidth = outputWidth;
@@ -613,13 +654,13 @@ export class Renderer {
     ui.cloudShadow = undefined;
     ui.artDials = this.#artDials;
     ui.resetHistory = this.#pendingHistoryReset;
-    if (ring) {
+    if (activeRing) {
       const passes = this.#passes;
       for (let i = 0; i < passes.length; i++) {
         const p = passes[i] as FrameHookPass;
         if (!p.prepareFrameUniforms) continue;
         try {
-          p.prepareFrameUniforms(ring, this.view, this.view.timeS, this.#quality, ui);
+          p.prepareFrameUniforms(activeRing, this.view, this.view.timeS, this.#quality, ui);
         } catch (e) {
           this.#dropPass(p, e, 'prepareFrameUniforms');
           i--;
@@ -661,6 +702,8 @@ export class Renderer {
     ctx.postToneMapHooks = undefined;
     ctx.postToneMapHooksRan = false;
     ctx.artDials = this.uniforms.artDials;
+    ctx.spinRing = activeRing ?? undefined;
+    ctx.spinPhaseOffsetRad = this.#spinPhaseOffsetRad;
 
     if (this.#hifiActive) {
       this.hifiTargets.ensure(device, qualityLevel, width, height, outputWidth, outputHeight);

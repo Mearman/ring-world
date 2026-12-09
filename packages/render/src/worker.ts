@@ -44,6 +44,7 @@ function isCoalescableEarly(m: MainToRender): boolean {
   return (
     m.type === 'resize' ||
     m.type === 'setRing' ||
+    m.type === 'setSpin' ||
     m.type === 'setQuality' ||
     m.type === 'setShaderDebug' ||
     m.type === 'setArtificialRepairs' ||
@@ -74,7 +75,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         if (!prev) continue;
         if (
           prev.type === msg.type ||
-          (msg.type === 'setRing' && prev.type === 'setArtificialRepairs')
+          (msg.type === 'setRing' &&
+            (prev.type === 'setArtificialRepairs' || prev.type === 'setSpin'))
         ) {
           early.splice(i, 1);
         }
@@ -198,6 +200,9 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         case 'setRing':
           r.uniforms.artificialRepairs = 0;
           r.setRing(m.spec);
+          break;
+        case 'setSpin':
+          r.setSpin(m.spinMps);
           break;
         case 'setArtificialRepairs':
           r.uniforms.artificialRepairs = m.repairedMask >>> 0;

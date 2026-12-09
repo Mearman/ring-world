@@ -2,6 +2,7 @@
 // snapshots, workers, input, then the first frame. Every step is timed with obs.
 import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
 import {
+  clampSpinSpeedMps,
   deltaPosS,
   emptyViewState,
   GEN_VERSION,
@@ -21,6 +22,8 @@ import {
   type SnapshotBuffers,
   type SnapshotViews,
   snapshotViews,
+  spinGravityG,
+  spinRotationPeriodS,
   VIEW_MODE,
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
@@ -159,6 +162,14 @@ export interface AppRingUpdate {
   readonly keepView: boolean;
 }
 
+/** Live controllable spin state exposed by `App` (#spin). */
+export interface AppSpinState {
+  readonly spinMps: number;
+  readonly nominalSpinMps: number;
+  readonly gravityG: number;
+  readonly rotationS: number;
+}
+
 export interface App {
   readonly hub: Hub;
   /** Whether development telemetry/HUD defaults were requested for this app. */
@@ -179,10 +190,16 @@ export interface App {
   readonly started: Promise<boolean>;
   /** Resolves with ms since navigation start when render reports its first frame. */
   readonly firstFrame: Promise<number>;
+  /** Live controllable spin state (`undefined` before ring resolution). */
+  readonly spin?: AppSpinState;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
   setQuality(quality: Quality): void;
   /** Subscribes to quality tier and backing-resolution updates (#300). Returns its remover. */
   onQualityChange(listener: (info: BackingResolution) => void): () => void;
+  /** Updates live tangential spin speed (m/s) in both sim and render without rebuilding geometry. */
+  setSpin?(spinMps: number): void;
+  /** Subscribes to live spin updates performed through `setSpin`. Returns its remover. */
+  onSpinChange?(listener: (spin: AppSpinState) => void): () => void;
   /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
   adjustSpeed(notches: number): void;
   /** Returns the latest shared per-tick `ViewSnapshot` pose, or `null` when unavailable. */
@@ -314,8 +331,23 @@ export function startApp(opts: AppOptions): App {
   const viewScratch = emptyViewState();
   const qualityListeners = new Set<(info: BackingResolution) => void>();
   const ringListeners = new Set<(next: AppRingUpdate) => void>();
+  const spinListeners = new Set<(spin: AppSpinState) => void>();
   stops.push(() => qualityListeners.clear());
   stops.push(() => ringListeners.clear());
+  stops.push(() => spinListeners.clear());
+  const spinFromSpec = (s: RingSpec, overrideSpinMps?: number): AppSpinState => {
+    const nominalSpinMps = s.spinMps;
+    const spinMps =
+      overrideSpinMps !== undefined
+        ? clampSpinSpeedMps(s.radiusM, overrideSpinMps)
+        : nominalSpinMps;
+    return {
+      spinMps,
+      nominalSpinMps,
+      gravityG: spinGravityG(s.radiusM, spinMps),
+      rotationS: spinRotationPeriodS(s.circumferenceM, spinMps),
+    };
+  };
 
   const initialRect =
     typeof opts.canvas.getBoundingClientRect === 'function'
@@ -362,6 +394,7 @@ export function startApp(opts: AppOptions): App {
     input: undefined as InputHandle | undefined,
     started: started.promise,
     firstFrame: firstFrame.promise,
+    spin: undefined as AppSpinState | undefined,
     setQuality(quality: Quality) {
       if (stopped || quality === app.quality) return;
       app.quality = quality;
@@ -386,6 +419,43 @@ export function startApp(opts: AppOptions): App {
       qualityListeners.add(listener);
       return () => {
         qualityListeners.delete(listener);
+      };
+    },
+    setSpin(spinMps: number): void {
+      if (stopped || !app.spec) return;
+      const clamped = clampSpinSpeedMps(app.spec.radiusM, spinMps);
+      const gravityG = spinGravityG(app.spec.radiusM, clamped);
+      const rotationS = spinRotationPeriodS(app.spec.circumferenceM, clamped);
+      const nominalSpinMps = app.spin?.nominalSpinMps ?? app.spec.spinMps;
+      const nextSpin: AppSpinState = {
+        spinMps: clamped,
+        nominalSpinMps,
+        gravityG,
+        rotationS,
+      };
+      app.spin = nextSpin;
+      app.sim?.send({ v: 1, type: 'setSpin', spinMps: clamped });
+      app.render?.send({ v: 1, type: 'setSpin', spinMps: clamped });
+      const nextOverrides = { ...app.address.overrides };
+      if (Math.abs(clamped - nominalSpinMps) > 1e-3) {
+        nextOverrides.spinMps = Math.round(clamped * 1000) / 1000;
+      } else {
+        delete nextOverrides.spinMps;
+      }
+      const nextAddr: WorldAddress = { ...app.address, overrides: nextOverrides };
+      app.address = nextAddr;
+      if (nextAddr.ring !== '') {
+        clearPendingUrlSync?.();
+        hist.replaceState(hist.state, '', link(nextAddr));
+      }
+      obs.event('ring.spin', { spinMps: clamped, gravityG });
+      for (const listener of spinListeners) listener(nextSpin);
+    },
+    onSpinChange(listener: (spin: AppSpinState) => void): () => void {
+      if (stopped) return () => {};
+      spinListeners.add(listener);
+      return () => {
+        spinListeners.delete(listener);
       };
     },
     adjustSpeed(notches: number) {
@@ -443,6 +513,7 @@ export function startApp(opts: AppOptions): App {
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
+      app.spin = spinFromSpec(next.spec, next.address.overrides.spinMps);
       clearPendingUrlSync?.();
       hist.replaceState(hist.state, '', link(next.address));
       hub.setContext({ address: formatAddress(next.address) });
@@ -564,6 +635,7 @@ export function startApp(opts: AppOptions): App {
     app.spec = spec;
     app.address = a;
     app.flags = resolvedFlags;
+    app.spin = spinFromSpec(spec, a.overrides.spinMps);
     lastView = {
       pos: { ...p.pos, ...(p.altM !== undefined ? { h: p.altM } : {}) },
       look: [p.look[0], p.look[1]],
@@ -649,6 +721,9 @@ export function startApp(opts: AppOptions): App {
         [offscreen, ...genPorts, simRender.port2, renderObs],
       );
       render.send({ v: 1, type: 'setRing', spec });
+      if (app.spin && Math.abs(app.spin.spinMps - app.spin.nominalSpinMps) > 1e-3) {
+        render.send({ v: 1, type: 'setSpin', spinMps: app.spin.spinMps });
+      }
       render.on('firstFrame', () => {
         if (stopped) return;
         const ms = performance.now();
@@ -706,6 +781,9 @@ export function startApp(opts: AppOptions): App {
         if (p.altM !== undefined) setRing.altM = p.altM;
         sim.send(setRing);
         sim.send({ v: 1, type: 'setTime', timeS });
+        if (app.spin && Math.abs(app.spin.spinMps - app.spin.nominalSpinMps) > 1e-3) {
+          sim.send({ v: 1, type: 'setSpin', spinMps: app.spin.spinMps });
+        }
       };
       sendRingUpdate = (next: AppRingUpdate) => {
         if (stopped) return;
@@ -720,6 +798,10 @@ export function startApp(opts: AppOptions): App {
         if (next.altM !== undefined) simMsg.altM = next.altM;
         sim.send(simMsg);
         sim.send({ v: 1, type: 'setTime', timeS: next.timeS });
+        if (app.spin && Math.abs(app.spin.spinMps - app.spin.nominalSpinMps) > 1e-3) {
+          render.send({ v: 1, type: 'setSpin', spinMps: app.spin.spinMps });
+          sim.send({ v: 1, type: 'setSpin', spinMps: app.spin.spinMps });
+        }
       };
       stops.push(() => {
         sendRingUpdate = undefined;

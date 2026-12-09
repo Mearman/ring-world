@@ -6,7 +6,9 @@ import {
   formatGravity,
   formatLength,
   formatMs,
+  formatRpm,
   formatScale,
+  formatSpinSpeed,
   scaleToSlider,
   sliderToScale,
 } from './format.ts';
@@ -54,8 +56,15 @@ describe('formatDuration', () => {
 });
 
 describe('small formats', () => {
-  it('formats gravity, scale, ms and bytes', () => {
+  it('formats gravity, spin speed, rpm, scale, ms and bytes', () => {
     expect(formatGravity(0.98123)).toBe('0.98 g');
+    expect(formatSpinSpeed(0)).toBe('0 m/s');
+    expect(formatSpinSpeed(177.15)).toBe('177 m/s');
+    expect(formatSpinSpeed(1_215_000)).toBe('1,220 km/s');
+    expect(formatRpm(0)).toBe('0 rpm');
+    expect(formatRpm(0.5284)).toBe('0.53 rpm');
+    expect(formatRpm(14.32)).toBe('14.3 rpm');
+    expect(formatRpm(0.00025)).toBe('2.5e-4 rpm');
     expect(formatScale(0)).toBe('paused');
     expect(formatScale(1)).toBe('×1');
     expect(formatScale(2.5)).toBe('×2.5');
@@ -98,6 +107,8 @@ describe('speed slider', () => {
     expect(formatLength(Number.POSITIVE_INFINITY)).toBe('—');
     expect(formatDuration(Number.NaN)).toBe('—');
     expect(formatGravity(Number.NaN)).toBe('—');
+    expect(formatSpinSpeed(Number.NaN)).toBe('—');
+    expect(formatRpm(Number.NaN)).toBe('—');
     expect(formatScale(Number.NaN)).toBe('paused');
     expect(formatScale(Number.POSITIVE_INFINITY)).toBe('paused');
     expect(formatScale(-5)).toBe('paused');

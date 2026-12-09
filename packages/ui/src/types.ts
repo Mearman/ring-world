@@ -45,6 +45,14 @@ export interface UiRing {
   /** Local day length in seconds (from `light`, so it holds for every light scheme). */
   dayLengthS: number;
   gravityG: number;
+  /** Active tangential spin speed (m/s) when controlled live (#spin). */
+  readonly spinMps?: number;
+  /** Baseline geological rim spin speed (m/s) used by the Reset spin control. */
+  readonly nominalSpinMps?: number;
+  /** Active rotation period (seconds per revolution; `0` when stopped). */
+  readonly rotationS?: number;
+  /** Current local effective gravity in Earth `g` units including altitude & Eötvös terms. */
+  readonly effectiveG?: number;
   /** Quantised circumference in metres, when available (for exact `s = 0` waypoint wrap). */
   circumferenceM?: number;
   /** Total addressable sectors on the ring, for the atlas counter (design 20). */
@@ -116,6 +124,8 @@ export interface UiApi {
   setTimeOfDay(fraction: number): void;
   /** Sim `setMode`. */
   setMode(mode: 'walk' | 'fly'): void;
+  /** Sets live tangential spin speed (m/s) in both sim and render without rebuilding geometry. */
+  readonly setSpin?: (spinMps: number) => void;
   /** Jump fly speed to `10 ** log10` m/s (0 = 1 m/s .. 6 = 1,000 km/s). */
   setFlySpeedLog10?(log10: number): void;
   /** Step fly speed down (`-1` = /10) or up (`1` = 10x) relative to sim's current speed (#250). */

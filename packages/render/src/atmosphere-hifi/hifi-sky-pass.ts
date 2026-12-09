@@ -433,7 +433,9 @@ export class HifiSkyPass implements RenderPass {
       this.#boundLutSampler = res.lutSampler;
     }
 
-    const ring = ctx.ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const ring = hifiCtx.spinRing ?? ctx.ring;
+    const spinPhaseOffsetRad = hifiCtx.spinPhaseOffsetRad ?? 0;
     const timeS = ctx.timeS ?? ctx.view.timeS;
     if (
       !ring ||
@@ -454,7 +456,15 @@ export class HifiSkyPass implements RenderPass {
     // Clamp below-datum habitable-basin cameras (valleys, ocean floors, wading) just above datum
     // so analytic cylinder intersection stays inside the ring and SkyViewLUT remains active (#793).
     const skyH = clampSkyBasinHeightM(ring, ctx.view.u, ctx.view.h);
-    const setup = makeSkyCameraSetup(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, timeS);
+    const setup = makeSkyCameraSetup(
+      ring,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      skyH,
+      timeS,
+      spinPhaseOffsetRad,
+    );
     const vTau = skyVerticalTau(ring);
     const airM = ringAirThicknessM(ring);
     const isVac = airM <= 0 || ring.atmosphere.density <= 0 || ring.atmosphere.haze <= 0;
@@ -474,7 +484,18 @@ export class HifiSkyPass implements RenderPass {
     }
 
     const d = this.#uniformData;
-    writeSkyCameraUniforms(ring, ctx.view.ts0, ctx.view.s, ctx.view.u, skyH, timeS, vTau, d, 0);
+    writeSkyCameraUniforms(
+      ring,
+      ctx.view.ts0,
+      ctx.view.s,
+      ctx.view.u,
+      skyH,
+      timeS,
+      vTau,
+      d,
+      0,
+      spinPhaseOffsetRad,
+    );
     const inertialAngleRad = d[15] ?? 0;
     if (!Number.isFinite(inertialAngleRad)) return;
     d[16] = this.#overviewW;
@@ -627,7 +648,6 @@ export class HifiSkyPass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, HIFI_SKY_UNIFORM_BYTES);
 
-    const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     if (shared?.hasDepth) {
       const rawW =

@@ -270,6 +270,8 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (layout) o.macroLayout = layout;
   const cycle = oneOf(CYCLE_MODES, query.get('cycle'));
   if (cycle) o.cycleMode = cycle;
+  const spin = parseNum(query.get('spin'));
+  if (spin !== undefined && spin >= 0) o.spinMps = round(spin, 3);
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -300,7 +302,7 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
  * ocean, star, art, enclosure, endcaps, endcapfeatures, strips, windows, windowdeck, layout,
- * cycle), then flags (sorted). Leaving a field out is how a caller says "default": for
+ * cycle, spin), then flags (sorted). Leaving a field out is how a caller says "default": for
  * example the app shell omits `gen` when it is the latest version.
  */
 export function formatAddress(a: WorldAddress): string {
@@ -401,6 +403,14 @@ export function formatAddress(a: WorldAddress): string {
   if (layout) q.push(`layout=${layout}`);
   const cycle = oneOf(CYCLE_MODES, o.cycleMode ?? null);
   if (cycle) q.push(`cycle=${cycle}`);
+  if (
+    o.spinMps !== undefined &&
+    Number.isFinite(o.spinMps) &&
+    o.spinMps >= 0 &&
+    o.spinMps <= MAX_ABS
+  ) {
+    q.push(`spin=${num(o.spinMps, 3)}`);
+  }
   const flags = normaliseFlags(a.flags);
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 
