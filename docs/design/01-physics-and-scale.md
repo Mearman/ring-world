@@ -107,23 +107,22 @@ exact hydrostatic density profile:
 - At the axis (`r = 0`): `rho(0) / rho(r_wall) = exp(-r_wall / (2 * H))` (`0.7945` for an O'Neill
   Island Three at 1 g, `0.7728` for a Rama-class cylinder at 0.56 g).
 
-## Enclosed cylinders (O'Neill and Rama scale)
+## Enclosed cylinders & topopolis segments (O'Neill, Rama, and Heaven's River)
 
-Small closed-end habitats follow the same spin formulas with smaller circumferences
-quantised to `MIN_CIRC_QUANTUM_M = 4,096 m` (level-6 tiles).
+Small closed-end habitats and star-circling topopolis segments follow the same spin formulas with circumferences quantised to a whole power-of-two tile grid (`MIN_CIRC_QUANTUM_M = 4,096 m` level-6 tiles, up to `32,768 m` level-9 tiles for larger bores).
 
-| | O'Neill open (Island Three / Side 7) | Colony closed (Side 3) | Rama-class |
-| --- | --- | --- | --- |
-| Circumference (`C`) | 24,576 m | 20,480 m | 49,152 m |
-| Radius (`r = C / 2 pi`) | 3.91 km (`3,911.39 m`) | 3.26 km (`3,259.49 m`) | 7.82 km (`7,822.78 m`) |
-| Diameter (`D = 2 r`) | 7.82 km | 6.52 km | 15.65 km |
-| Length (`w`) | 32.77 km (`32,768 m`) | 32.77 km (`32,768 m`) | 50.00 km (`50,000 m`) |
-| Gravity (`g`) | 1.00 g | 1.00 g | 0.56 g |
-| Spin speed (`v`) | 195.85 m/s | 178.79 m/s | 207.27 m/s |
-| Rotation period (`T`) | 125.5 s (0.478 RPM) | 114.5 s (0.524 RPM) | 237.1 s (3.95 min, 0.253 RPM) |
-| Interior area (`A`) | 805.3 km^2 | 671.1 km^2 | 2,457.6 km^2 |
-| Ground rise 1 km ahead | 127.8 m | 153.4 m | 63.9 m |
-| Axis air density (`rho(0) / rho(r)`) | 0.7945 | 0.8255 | 0.7728 |
+| | O'Neill open (Island Three / Side 7) | Colony closed (Side 3) | Rama-class | Topopolis (Heaven's River segment) |
+| --- | --- | --- | --- | --- |
+| Circumference (`C`) | 24,576 m | 20,480 m | 49,152 m | 557,056 m |
+| Radius (`r = C / 2 pi`) | 3.91 km (`3,911.39 m`) | 3.26 km (`3,259.49 m`) | 7.82 km (`7,822.78 m`) | 88.66 km (`88,658.22 m`) |
+| Diameter (`D = 2 r`) | 7.82 km | 6.52 km | 15.65 km | 177.32 km (~110 mi) |
+| Length (`w`) | 32.77 km (`32,768 m`) | 32.77 km (`32,768 m`) | 50.00 km (`50,000 m`) | 901.12 km (`901,120 m`, ~560 mi) |
+| Gravity (`g`) | 1.00 g | 1.00 g | 0.56 g | 0.86 g |
+| Spin speed (`v`) | 195.85 m/s | 178.79 m/s | 207.27 m/s | 864.71 m/s (1,934 mph) |
+| Rotation period (`T`) | 125.5 s (0.478 RPM) | 114.5 s (0.524 RPM) | 237.1 s (3.95 min, 0.253 RPM) | 644.2 s (10.74 min, 0.093 RPM) |
+| Interior area (`A`) | 805.3 km^2 | 671.1 km^2 | 2,457.6 km^2 | 501,974 km^2 (per segment) |
+| Ground rise 1 km ahead | 127.8 m | 153.4 m | 63.9 m | 5.64 m |
+| Axis air density (`rho(0) / rho(r)`) | 0.7945 | 0.8255 | 0.7728 | 0.0113 |
 
 ## Leaving the ring
 

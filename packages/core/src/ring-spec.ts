@@ -2,8 +2,8 @@ import type { Seed } from './ids.ts';
 
 /** The ring classes that ship today. */
 export type KnownRingClass = 'great' | 'orbital' | 'small' | 'bishop' | 'tuned';
-/** Enclosed O'Neill and Rama-class cylinder habitats that ship alongside open rings. */
-export type KnownCylinderClass = 'oneill' | 'colony-closed' | 'rama';
+/** Enclosed O'Neill, Rama, and Topopolis cylinder habitats that ship alongside open rings. */
+export type KnownCylinderClass = 'oneill' | 'colony-closed' | 'rama' | 'topopolis';
 /** The star classes that ship today. */
 export type KnownStarClass = 'yellow' | 'orange' | 'red' | 'white' | 'binary';
 /**
@@ -24,9 +24,9 @@ export type ArtificialLightKind =
 export type LinearStripCycleMode = 'raman-ramp' | 'diurnal' | 'steady';
 export type EnclosureKind = 'open-rim' | 'enclosed';
 export type EndcapShape = 'flat' | 'hemisphere' | 'bowl';
-export type EndcapFeatures = 'none' | 'docking-hub' | 'rama-poles';
+export type EndcapFeatures = 'none' | 'docking-hub' | 'rama-poles' | 'mountain-barrier';
 export type WindowDeckMode = 'walkable' | 'walled';
-export type MacroLayoutKind = 'standard' | 'annular-sea';
+export type MacroLayoutKind = 'standard' | 'annular-sea' | 'topopolis-rivers';
 export type Condition = 'pristine' | 'weathered' | 'failing' | 'wrecked';
 export type Rgb = readonly [number, number, number];
 
@@ -114,7 +114,7 @@ export interface RingShell {
   stripPhaseRad: number;
   /** Whether glazed window strips are walkable transparent decks or bounded by retaining walls. */
   windowDeck: WindowDeckMode;
-  /** Macro axial terrain layout (`standard` or Rama's `annular-sea`). */
+  /** Macro axial terrain layout (`standard`, `annular-sea`, or `topopolis-rivers`). */
   macroLayout: MacroLayoutKind;
   /** Terrain vertical relief multiplier in (0, 1] scaled for small cylinders (1 on open rings). */
   reliefScale: number;

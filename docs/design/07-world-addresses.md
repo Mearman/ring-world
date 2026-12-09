@@ -82,17 +82,17 @@ Anything not listed still comes from the name.
 
 | Parameter | Values |
 | --- | --- |
-| `class` | `great`, `orbital`, `small`, `bishop`, `tuned`, `oneill`, `colony-closed`, `rama` |
+| `class` | `great`, `orbital`, `small`, `bishop`, `tuned`, `oneill`, `colony-closed`, `rama`, `topopolis` |
 | `radius`, `width` | Ring or cylinder radius and length/width in km, instead of or as well as `class` |
 | `light` | `squares`, `orbital`, `artificial` (see 02) |
 | `art` | Artificial luminaire kind when `light=artificial` (or implies it): `axis-line`, `track-sun`, `axial-rod`, `linear-strips`, `mirrors` |
 | `cycle` | Diurnal profile for `linear-strips`: `raman-ramp`, `diurnal`, `steady` |
 | `enclosure` | `open-rim` or `enclosed` (endcapped cylinder holding full-volume air) |
-| `endcaps` | Endcap silhouette & polar geometry: `flat`, `hemisphere`, `bowl` (with class features `docking-hub`, `rama-poles`) |
+| `endcaps` | Endcap silhouette & polar geometry: `flat`, `hemisphere`, `bowl` (`endcapfeatures`: `none`, `docking-hub`, `rama-poles`, `mountain-barrier`) |
 | `strips` | Number of alternating land + window strip pairs around the cylinder (`0`, `3`, etc.) |
 | `windows` | Fraction of each strip pair that is glazed window (`0` to `0.7`) |
 | `windowdeck` | Glazed strip traversal mode: `walkable` (transparent deck at `h=0`) or `walled` (retaining wall for walkers; passable in flight) |
-| `layout` | Axial terrain macro layout: `standard` or `annular-sea` |
+| `layout` | Axial terrain macro layout: `standard`, `annular-sea`, or `topopolis-rivers` |
 | `day` | Day length, such as `6h` or `3d` |
 | `g` | Gravity in g |
 | `spin` | Rim tangential spin speed in m/s (`>= 0`, `0` stops rotation for zero-g); overrides derived `gravityG` and `rotationS` |
