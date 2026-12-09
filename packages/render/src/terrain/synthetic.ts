@@ -90,13 +90,20 @@ export function syntheticHeightRawTs(
   uM: number,
   sampleStepM = 0,
 ): number {
-  // Exact integer modulo into [0, CIRC_QUANTUM_M) before trig so great-ring positions
-  // (ts0 ~ 1.5e10) match s = 0 bit-for-bit with zero precision loss.
-  const qTiles = CIRC_QUANTUM_M / TILE_BASE_M; // 4096
+  // Exact integer modulo into [0, periodM) before trig so positions wrap seamlessly across
+  // ts = 0 on both standard rings (CIRC_QUANTUM_M) and compact cylinders (MIN_CIRC_QUANTUM_M).
+  const periodM =
+    ring.circumferenceM > 0 &&
+    Number.isFinite(ring.circumferenceM) &&
+    ring.circumferenceM % CIRC_QUANTUM_M !== 0
+      ? ring.circumferenceM
+      : CIRC_QUANTUM_M;
+  const qTiles = Math.max(1, Math.round(periodM / TILE_BASE_M));
   const carry = Math.floor(sOffsetM / TILE_BASE_M);
   const localS = sOffsetM - carry * TILE_BASE_M;
-  const sNorm = (floorMod(ts0 + carry, qTiles) * TILE_BASE_M + localS) / CIRC_QUANTUM_M;
-  const uNorm = uM / CIRC_QUANTUM_M;
+  const sNorm = (floorMod(ts0 + carry, qTiles) * TILE_BASE_M + localS) / periodM;
+  const uNorm = uM / periodM;
+  const waveScale = periodM / CIRC_QUANTUM_M;
 
   // Mild domain warp (exact periodic in sNorm) to break any residual linearity.
   const warpS = 0.008 * Math.sin(TAU * (2 * sNorm + 1.3 * uNorm) + 0.6);
@@ -110,11 +117,12 @@ export function syntheticHeightRawTs(
 
   for (let i = 0; i < WAVES.length; i++) {
     const w = WAVES[i] as RotatedWave;
+    const effWaveM = w.waveM * waveScale;
     let weight = 1;
     if (sampleStepM > 0) {
-      if (w.waveM <= fadeLo) continue;
-      if (w.waveM < fadeHi) {
-        weight = smoothstep(fadeLo, fadeHi, w.waveM);
+      if (effWaveM <= fadeLo) continue;
+      if (effWaveM < fadeHi) {
+        weight = smoothstep(fadeLo, fadeHi, effWaveM);
       }
     }
     const arg = TAU * (w.ns * sw + w.nu * uw) + w.phase;

@@ -5,7 +5,7 @@
 // radius R and camera angle, so the GPU shader never touches large metre coordinates.
 // Local camera frame (matches packages/render/src/frame/camera.ts):
 //   +x = +s (spinward tangent), +y = +u (across, parallel to axis), +z = +h (up toward axis).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, hasWindowStrips, isEnclosedShell, type RingSpec, shellOf } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -142,8 +142,15 @@ function finiteOr(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
-/** Air shell thickness for a ring (m): scales as 1/g, capped so air stays inside the rim walls. */
+/**
+ * Air shell thickness for a ring (m):
+ * - Enclosed cylinders fill their entire cylindrical volume up to `radiusM`.
+ * - Open rings scale as `1 / g`, capped so air stays inside the rim walls.
+ */
 export function ringAirThicknessM(ring: RingSpec): number {
+  if (isEnclosedShell(ring)) {
+    return Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 100;
+  }
   const g = Math.max(0.1, finiteOr(ring.gravityG, 1));
   const ideal = AIR_THICKNESS_1G_M / g;
   const rimWallH =
@@ -197,7 +204,7 @@ export function makeSkyCameraSetup(
   const u0OverR = safeU / R;
   const wallH =
     Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
-  const wallOverR = wallH / R;
+  const wallOverR = isEnclosedShell(ring) ? 1 : wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
   const spinFrac =
@@ -263,7 +270,7 @@ export function writeSkyCameraUniforms(
   const u0OverR = safeU / R;
   const wallH =
     Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
-  const wallOverR = wallH / R;
+  const wallOverR = isEnclosedShell(ring) ? 1 : wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
   const spinFrac =
@@ -292,6 +299,44 @@ export function writeSkyCameraUniforms(
   out[offset + 13] = tintG;
   out[offset + 14] = tintB;
   out[offset + 15] = finiteOr(inertialAngleRad, 0);
+}
+
+/**
+ * Writes the 8 cylinder shell uniform floats (`cylShell0`, `cylShell1`) into `out` at `offset`:
+ * - `[0..3]` `cylShell0`: `stripCount`, `windowFraction`, `stripPhaseRad`, `isEnclosed` (0 or 1)
+ * - `[4..7]` `cylShell1`: `capDepthOverR` (`0` flat, `0.35` bowl, `1.0` hemisphere),
+ *   `capFeatureKind` (`0` none, `1` docking-hub, `2` rama-poles),
+ *   `macroLayoutKind` (`0` standard, `1` annular-sea),
+ *   `windowDeckWalled` (`1` walled, `0` walkable)
+ */
+export function writeSkyShellUniforms(
+  ring: Pick<RingSpec, 'shell'>,
+  out: Float32Array,
+  offset = 0,
+): void {
+  const shell = shellOf(ring);
+  const enclosed = isEnclosedShell(ring);
+  const windowed = hasWindowStrips(shell);
+  out[offset] = windowed ? Math.max(1, Math.round(shell.stripCount)) : 0;
+  out[offset + 1] = windowed ? Math.min(0.7, Math.max(0, shell.windowFraction)) : 0;
+  out[offset + 2] = windowed && Number.isFinite(shell.stripPhaseRad) ? shell.stripPhaseRad : 0;
+  out[offset + 3] = enclosed ? 1 : 0;
+  out[offset + 4] = !enclosed
+    ? 0
+    : shell.endcapShape === 'hemisphere'
+      ? 1.0
+      : shell.endcapShape === 'bowl'
+        ? 0.35
+        : 0.0;
+  out[offset + 5] = !enclosed
+    ? 0
+    : shell.endcapFeatures === 'docking-hub'
+      ? 1
+      : shell.endcapFeatures === 'rama-poles'
+        ? 2
+        : 0;
+  out[offset + 6] = shell.macroLayout === 'annular-sea' ? 1 : 0;
+  out[offset + 7] = shell.windowDeck === 'walled' ? 1 : 0;
 }
 
 /**

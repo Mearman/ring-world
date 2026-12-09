@@ -6,6 +6,7 @@
 //
 // Frame, as in every pass: the camera is at the origin, x is along +s, y is across the
 // ring (+u), z is up, towards the axis. Distances are metres.
+import type { RingSpec } from '@arcward/core';
 
 /** Extinction per metre of path at density 1. */
 export const CLOUD_SIGMA_PER_M = 0.045;
@@ -57,6 +58,33 @@ export const STAND_IN_LAYER: Readonly<CloudLayer> = {
   coverage: 0.45,
   density: 1,
 };
+
+/**
+ * Scales cloud base/top altitudes proportionally inside compact cylinders (`radiusM < 20,000 m`)
+ * so the cloud deck stays cleanly inside the enclosed cavity well below the spin axis (`< 0.5 * R`).
+ */
+export function effectiveCloudLayerForRing(
+  layer: Readonly<CloudLayer>,
+  ring: Pick<RingSpec, 'radiusM'>,
+): CloudLayer {
+  const r = ring.radiusM;
+  if (!Number.isFinite(r) || r <= 0 || r >= 20_000) {
+    return {
+      baseM: layer.baseM,
+      topM: layer.topM,
+      coverage: layer.coverage,
+      density: layer.density,
+    };
+  }
+  const baseM = Math.min(layer.baseM, r * 0.28);
+  const topM = Math.max(baseM + Math.min(400, r * 0.12), Math.min(layer.topM, r * 0.48));
+  return {
+    baseM,
+    topM,
+    coverage: layer.coverage,
+    density: layer.density,
+  };
+}
 
 export function clamp01(x: number): number {
   if (!Number.isFinite(x)) return 0;

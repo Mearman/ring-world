@@ -6,6 +6,7 @@ import {
   type CraftTelemetry,
   type CraftTier,
   floorMod,
+  maxTileLevelFor,
   type RingPos,
   type RingSpec,
   TILE_BASE_M,
@@ -275,8 +276,9 @@ export function planCraftPrefetchTilesInto(
   seen.clear();
   let written = 0;
 
-  const primaryLevel = clamp(Math.floor(lookahead.targetLodLevel), 0, MAX_LEVEL);
-  const coarseLevel = Math.min(MAX_LEVEL, primaryLevel + 1);
+  const maxLevel = maxTileLevelFor(ring.circumferenceM);
+  const primaryLevel = clamp(Math.floor(lookahead.targetLodLevel), 0, maxLevel);
+  const coarseLevel = Math.min(maxLevel, primaryLevel + 1);
   const halfWidth = ring.widthM * 0.5;
   const tilesAt0 = ring.circumferenceM / TILE_BASE_M;
   const perpS = -lookahead.dirU;

@@ -53,6 +53,7 @@ import {
   CLOUD_SHADOW_MIN_SUN_Z,
   type CloudLayer,
   cloudShadowMatrix,
+  effectiveCloudLayerForRing,
   STAND_IN_LAYER,
   shellConstantM,
 } from './model.ts';
@@ -187,8 +188,12 @@ fn unjitteredNearRay(uv: vec2<f32>) -> vec3<f32> {
   return clip1.xyz / clip1.w;
 }
 
-// Fast parabolic ring height inside CLOUD_MAX_DISTANCE_M (<= 3 m error even at R = 1e6 m).
-fn fastHeightAboveFloor(px: f32, pz: f32, h0: f32, invTwoR: f32) -> f32 {
+// Exact cylinder height for compact cylinders (< 50 km radius) and fast parabolic fit for mega-rings.
+fn fastHeightAboveFloor(px: f32, pz: f32, h0: f32, invTwoR: f32, R: f32) -> f32 {
+  if (R < 50000.0) {
+    let rc = R - h0 - pz;
+    return R - sqrt(max(px * px + rc * rc, 1.0));
+  }
   return h0 + pz - (px * px) * invTwoR;
 }
 
@@ -403,7 +408,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let t = t0 + (f32(i) + jit) * dt;
     let p = dir * t;
-    let heightM = fastHeightAboveFloor(p.x, p.z, h0, invTwoR);
+    let heightM = fastHeightAboveFloor(p.x, p.z, h0, invTwoR, R);
     var hitCoarse = false;
     var cov: f32 = 0.0;
     var invEffThick: f32 = 0.0;
@@ -516,7 +521,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           for (var k: i32 = 0; k < lightSteps; k = k + 1) {
             lt = lt + ls;
             let lp = p + sunDir * lt;
-            let lh = fastHeightAboveFloor(lp.x, lp.z, h0, invTwoR);
+            let lh = fastHeightAboveFloor(lp.x, lp.z, h0, invTwoR, R);
             if (lh >= effTopM && sunElev >= 0.0) {
               break;
             }
@@ -2013,7 +2018,7 @@ export class CloudsPass implements FrameHookPass {
     return out;
   }
 
-  #sanitizedLayer(): CloudLayer {
+  #sanitizedLayer(ring?: Pick<RingSpec, 'radiusM'>): CloudLayer {
     const out = this.#layerScratch;
     out.baseM = Number.isFinite(this.layer.baseM) ? this.layer.baseM : STAND_IN_LAYER.baseM;
     out.topM = Number.isFinite(this.layer.topM) ? this.layer.topM : STAND_IN_LAYER.topM;
@@ -2021,11 +2026,16 @@ export class CloudsPass implements FrameHookPass {
       ? Math.min(Math.max(this.layer.coverage, 0), 1)
       : 0;
     out.density = Number.isFinite(this.layer.density) ? Math.max(0, this.layer.density) : 0;
+    if (ring) {
+      const scaled = effectiveCloudLayerForRing(out, ring);
+      out.baseM = scaled.baseM;
+      out.topM = scaled.topM;
+    }
     return out;
   }
 
   #isCloudActive(ring: RingSpec): boolean {
-    const layer = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer(ring);
     return (
       this.enabled &&
       Number.isFinite(ring.radiusM) &&
@@ -2155,7 +2165,7 @@ export class CloudsPass implements FrameHookPass {
     ring: RingSpec,
   ): boolean {
     const level = QUALITY_LEVEL_OF[ctx.quality];
-    const layer = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer(ring);
     const active =
       this.enabled &&
       Number.isFinite(ring.radiusM) &&
@@ -2291,7 +2301,7 @@ export class CloudsPass implements FrameHookPass {
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];
-    const layer = this.#sanitizedLayer();
+    const layer = this.#sanitizedLayer(ctx.ring);
     const baseM = layer.baseM;
     const topM = layer.topM;
     const coverage = layer.coverage;

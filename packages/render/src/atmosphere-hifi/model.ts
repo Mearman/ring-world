@@ -1,7 +1,7 @@
 // Physical flat-slab / curved-ring Hillaire (2020) atmosphere model for render-atmosphere-hifi.
 // Derives all coefficients from RingSpec + HifiArtDials (docs/tasks/render-atmosphere-hifi.md)
 // and provides closed-form analytic flat-slab transmittance for < 0.5% verification.
-import type { RingSpec } from '@arcward/core';
+import { isEnclosedShell, type RingSpec } from '@arcward/core';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { DEFAULT_HIFI_ART_DIALS, type HifiArtDials } from './tiers.ts';
 
@@ -92,14 +92,29 @@ export function hifiAtmosParams(
   ];
 
   const isVacuum = airThicknessM <= 0 || density <= 0 || haze <= 0;
+  const enclosed = isEnclosedShell(ring);
+  const g = Math.max(0.1, Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1);
   const slabRatio = airThicknessM / REF_SLAB_M;
-  const rayScaleHeightM = Math.max(100, BASE_RAY_SCALE_M * slabRatio);
-  const mieScaleHeightM = Math.max(50, BASE_MIE_SCALE_M * slabRatio);
-  const ozoneCenterM = BASE_OZONE_CENTER_M * slabRatio;
-  const ozoneHalfWidthM = Math.max(100, BASE_OZONE_HALF_WIDTH_M * slabRatio);
+  const rayScaleHeightM = enclosed
+    ? Math.max(2000, BASE_RAY_SCALE_M / g)
+    : Math.max(100, BASE_RAY_SCALE_M * slabRatio);
+  const mieScaleHeightM = enclosed
+    ? Math.max(1200, BASE_MIE_SCALE_M / g)
+    : Math.max(50, BASE_MIE_SCALE_M * slabRatio);
+  const ozoneCenterM = enclosed
+    ? Math.min(airThicknessM * 0.85, BASE_OZONE_CENTER_M)
+    : BASE_OZONE_CENTER_M * slabRatio;
+  const ozoneHalfWidthM = enclosed
+    ? Math.max(500, Math.min(airThicknessM * 0.5, BASE_OZONE_HALF_WIDTH_M))
+    : Math.max(100, BASE_OZONE_HALF_WIDTH_M * slabRatio);
 
-  // Preserve total vertical Rayleigh/ozone optical depth when rim walls scale slab thickness.
-  const dScale = isVacuum ? 0 : density * (REF_SLAB_M / Math.max(airThicknessM, 1));
+  // Enclosed cylinders hold sea-level interior gas pressure without compressing 30 km air into 3.9 km;
+  // open rings preserve total vertical Rayleigh/ozone optical depth when rim walls scale slab thickness.
+  const dScale = isVacuum
+    ? 0
+    : enclosed
+      ? density
+      : density * (REF_SLAB_M / Math.max(airThicknessM, 1));
   const mScale = isVacuum ? 0 : (haze / REF_HAZE) * hazeScale * dScale;
   const maxTint = Math.max(tintRGB[0], tintRGB[1], tintRGB[2], 0.1);
   const tintFactor = (c: number) => 0.45 + 0.55 * (Math.max(0, c) / maxTint);

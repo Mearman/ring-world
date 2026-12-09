@@ -301,11 +301,210 @@ fn evalTrackSunCore(
   return ArtificialSourceResult(col, glare, warmth, cosStar);
 }
 
-// Fast SkyPass entry point accepting CPU-precomputed per-frame lighting & sun constants.
+fn evalAxialRodCore(
+  dir: vec3<f32>,
+  rc: f32,
+  u0OverR: f32,
+  halfWOverR: f32,
+  tEnd: f32,
+  pixAng: f32,
+  starCol: vec3<f32>,
+  masterBright: f32,
+  duskFrac: f32,
+  warmth: f32,
+  endNorm: f32,
+  segCountF: f32,
+  deadMaskF: f32,
+  dimMaskF: f32,
+  dimGain: f32,
+  baseCol: vec3<f32>,
+) -> ArtificialSourceResult {
+  var col = baseCol;
+  var glare = vec3<f32>(0.0);
+  let rodEnd = select(0.88, endNorm, endNorm > 0.05);
+  let a = dir.x * dir.x + dir.z * dir.z;
+  let b = rc * dir.z;
+  if (b > 0.0 && a > 1e-12) {
+    // Line parameter along spin axis (x = 0, z = rc) closest to camera ray.
+    let tAxis = b / a;
+    if (tAxis > 0.0 && tAxis < tEnd) {
+      let axX = tAxis * dir.x;
+      let axZ = tAxis * dir.z - rc;
+      let radialDist = length(vec2<f32>(axX, axZ));
+      let uAxis = u0OverR + tAxis * dir.y;
+      let uAxisNorm = uAxis / max(halfWOverR, 1e-4);
+      let absUNorm = abs(uAxisNorm);
+      let rodEndClip = rodEnd + 0.035;
+      if (absUNorm < rodEndClip && radialDist < 0.72) {
+        let endCapTaper = 1.0 - smoothstep(rodEnd - 0.015, rodEnd + 0.015, absUNorm);
+        let uSeg = clamp(0.5 + 0.5 * uAxisNorm, 0.0, 0.9999);
+        let segHealth = skyArtSegHealth(uSeg, segCountF, deadMaskF, dimMaskF, dimGain);
+        let rodRadius = max(0.022, pixAng * tAxis * 1.45);
+        let coreCov = (1.0 - smoothstep(rodRadius * 0.55, rodRadius * 1.45, radialDist)) * endCapTaper;
+
+        // Metallic support collars at both ends +/- rodEnd * halfW.
+        let mountBand = (1.0 - smoothstep(0.015, 0.04, abs(absUNorm - rodEnd))) *
+          (1.0 - smoothstep(rodRadius * 1.8, rodRadius * 3.4, radialDist));
+        let segBright = masterBright * segHealth;
+        let brownout = clamp(1.0 - segHealth, 0.0, 1.0);
+        let emitTint = mix(starCol, vec3<f32>(1.0, 0.55, 0.22), brownout * 0.65 + duskFrac * 0.3);
+
+        if (mountBand > 0.001) {
+          let collarCol = vec3<f32>(0.09, 0.11, 0.14) * (0.25 + 0.75 * masterBright);
+          col = mix(col, collarCol, mountBand * 0.9);
+        }
+        if (coreCov > 0.001) {
+          let housingCol = vec3<f32>(0.02, 0.025, 0.032) * (0.4 + 0.6 * masterBright);
+          let liveCol = mix(emitTint, vec3<f32>(1.0, 0.99, 0.96), 0.55 * segBright) * (32.0 * segBright);
+          let rodCol = mix(housingCol, liveCol, smoothstep(0.01, 0.12, segBright));
+          col = mix(col, rodCol, coreCov);
+        }
+
+        if (segBright > 1e-5 && endCapTaper > 0.01) {
+          let halo = exp(-radialDist / 0.032) * 0.52 + exp(-radialDist / 0.11) * 0.11;
+          glare = emitTint * (halo * segBright * endCapTaper);
+        }
+      }
+    }
+  }
+  return ArtificialSourceResult(col, glare, warmth, clamp(dir.z, 0.0, 1.0));
+}
+
+fn evalLinearStripsCore(
+  dir: vec3<f32>,
+  warmth: f32,
+  starCol: vec3<f32>,
+  brightScale: f32,
+  baseCol: vec3<f32>,
+) -> ArtificialSourceResult {
+  // The six recessed wall trenches are emitted directly on the cylinder interior shell
+  // (skyCylTrenchGlow in Sky/HifiSky/Terrain); add subtle zenith air bounce during illumination.
+  let zenithGlow = starCol * (0.018 * clamp(brightScale, 0.0, 1.0) * max(dir.z, 0.0));
+  return ArtificialSourceResult(baseCol + zenithGlow, vec3<f32>(0.0), warmth, clamp(dir.z, 0.0, 1.0));
+}
+
+fn evalMirrorsCore(
+  dir: vec3<f32>,
+  rc: f32,
+  u0OverR: f32,
+  halfWOverR: f32,
+  camSNorm: f32,
+  tEnd: f32,
+  surfaceCov: f32,
+  starCol: vec3<f32>,
+  starAlpha: f32,
+  dayPhase: f32,
+  stripsF: f32,
+  globalFlicker: f32,
+  winFracF: f32,
+  phaseRad: f32,
+  sunSign: f32,
+  tiltMin: f32,
+  tiltMax: f32,
+  mirLen: f32,
+  baseCol: vec3<f32>,
+) -> ArtificialSourceResult {
+  var col = baseCol;
+  var glare = vec3<f32>(0.0);
+  let dayWave = -cos(SKY_ART_TWO_PI * dayPhase);
+  let sinDay = sin(SKY_ART_TWO_PI * dayPhase);
+  let mirrorOpen = smoothstep(-0.32, 0.38, dayWave);
+  let warmth = 4.0 * mirrorOpen * (1.0 - mirrorOpen) * 0.45 * smoothstep(0.0, 0.05, mirrorOpen);
+  // Skip mirror raycasts behind opaque interior terrain or opaque mullions.
+  if (surfaceCov >= 0.85 || halfWOverR <= 0.0) {
+    return ArtificialSourceResult(col, glare, warmth, clamp(dir.z, 0.0, 1.0));
+  }
+
+  let nStrips = clamp(i32(round(max(stripsF, 1.0))), 1, 6);
+  let nStripsF = f32(nStrips);
+  let period = SKY_ART_TWO_PI / nStripsF;
+  let winFrac = clamp(winFracF, 0.05, 0.7);
+  let beta = clamp(0.7853981633974483 - (tiltMax - tiltMin) * 1.4 * sinDay, 0.18, 1.39);
+  let cosB = cos(beta);
+  let sinB = sin(beta);
+  let bladeLen = 2.0 * halfWOverR * clamp(mirLen, 0.25, 2.0);
+  let halfWidthR = sin(min(1.2, 0.5 * winFrac * period)) * 1.06;
+  let minT = select(0.0, tEnd, tEnd < 1e19);
+
+  var bestT: f32 = 1e20;
+  var bestAxial: f32 = 0.0;
+  var bestTang: f32 = 0.0;
+  var bestFront: f32 = 1.0;
+  var bestNorm = vec3<f32>(0.0, 1.0, 0.0);
+
+  for (var i: i32 = 0; i < nStrips; i = i + 1) {
+    let winTheta = phaseRad + (f32(i) + 0.5) * period;
+    let relPhi = winTheta - camSNorm * SKY_ART_TWO_PI;
+    let sPhi = sin(relPhi);
+    let cPhi = cos(relPhi);
+    let rHat = vec3<f32>(sPhi, 0.0, -cPhi);
+    let tHat = vec3<f32>(cPhi, 0.0, sPhi);
+
+    let hinge = vec3<f32>(1.02 * rHat.x, -sunSign * halfWOverR - u0OverR, 1.02 * rHat.z + rc);
+    let mNorm = vec3<f32>(-rHat.x * cosB, sunSign * sinB, -rHat.z * cosB);
+    let bladeDir = vec3<f32>(rHat.x * sinB, sunSign * cosB, rHat.z * sinB);
+
+    let denom = dot(dir, mNorm);
+    if (abs(denom) > 1e-6) {
+      let tM = dot(hinge, mNorm) / denom;
+      if (tM > minT && tM < bestT) {
+        let pRel = dir * tM - hinge;
+        let wAxial = dot(pRel, bladeDir);
+        if (wAxial >= 0.0 && wAxial <= bladeLen) {
+          let wTang = dot(pRel, tHat);
+          if (abs(wTang) <= halfWidthR) {
+            bestT = tM;
+            bestAxial = wAxial / max(bladeLen, 1e-4);
+            bestTang = wTang / max(halfWidthR, 1e-4);
+            bestFront = select(0.0, 1.0, denom < 0.0);
+            bestNorm = mNorm;
+          }
+        }
+      }
+    }
+  }
+
+  let sunVec = vec3<f32>(0.0, sunSign, 0.0);
+  if (bestT < 1e19) {
+    // Structural panel seams across the mirror wing.
+    let seamA = smoothstep(0.0, 0.03, abs(fract(bestAxial * 8.0) - 0.5));
+    let seamT = smoothstep(0.0, 0.04, abs(fract(bestTang * 4.0) - 0.5));
+    let panelGrid = 0.86 + 0.14 * min(seamA, seamT);
+    let edgeFrame = smoothstep(0.94, 0.995, max(abs(bestTang), abs(bestAxial * 2.0 - 1.0)));
+
+    let openAmt = mirrorOpen * globalFlicker;
+    let faceMetal = mix(vec3<f32>(0.04, 0.045, 0.06), vec3<f32>(0.24, 0.27, 0.32), bestFront);
+    var mirrorCol = faceMetal * panelGrid;
+
+    if (bestFront > 0.5 && openAmt > 0.001) {
+      // Reflected interior daylight + crisp reflected image of the Sun along the mirror wing.
+      let reflRay = normalize(reflect(dir, bestNorm));
+      let cosSun = clamp(dot(reflRay, sunVec), -1.0, 1.0);
+      let ang = acos(cosSun);
+      let safeAlpha = max(starAlpha * 1.4, 0.008);
+      let sunDisc = 1.0 - smoothstep(safeAlpha * 0.7, safeAlpha * 1.6, ang);
+      let sunHalo = exp(-ang / max(safeAlpha * 6.0, 0.05)) * 1.6;
+      let ambientBounce = starCol * (0.35 + 1.35 * openAmt) * panelGrid;
+      mirrorCol = mix(ambientBounce, starCol * (18.0 * openAmt), sunDisc) + starCol * (sunHalo * openAmt);
+      glare = starCol * (sunHalo * 0.35 * openAmt * (1.0 - surfaceCov));
+    } else if (bestFront < 0.5) {
+      mirrorCol = vec3<f32>(0.015, 0.018, 0.025) * (0.4 + 0.6 * panelGrid);
+    }
+
+    mirrorCol = mix(mirrorCol, vec3<f32>(0.10, 0.11, 0.14), edgeFrame * 0.65);
+    col = mix(col, mirrorCol, 1.0 - surfaceCov * 0.35);
+  }
+
+  let cosReflGuess = clamp(dot(dir, sunVec), -1.0, 1.0);
+  return ArtificialSourceResult(col, glare, warmth, cosReflGuess);
+}
+
+// Fast SkyPass / HifiSkyPass entry point accepting CPU-precomputed per-frame lighting & sun constants.
 fn evalArtificialSourcePrecomputed(
   dir: vec3<f32>,
   rc: f32,
   u0OverR: f32,
+  halfWOverR: f32,
   camSNorm: f32,
   tEnd: f32,
   surfaceCov: f32,
@@ -324,6 +523,7 @@ fn evalArtificialSourcePrecomputed(
   baseCol: vec3<f32>,
 ) -> ArtificialSourceResult {
   let artKind = l1.x;
+  let dayPhase = l1.y;
   let q = max(l1.w, 0.0);
   let globalFlicker = l2.x;
   let segCountF = max(l2.y, 1.0);
@@ -339,12 +539,31 @@ fn evalArtificialSourcePrecomputed(
     );
   }
 
-  let emberShift = 1.0 - duskFracOrRawRailHealth;
-  let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), emberShift * 0.8);
-  return evalTrackSunCore(
-    dir, rc, u0OverR, camSNorm, tEnd, pixAng, starCol,
-    sunDir, sunDist, effAlpha, masterBrightOrSunPower, duskFracOrRawRailHealth,
-    warmth, discTint, coneEdge, q, globalFlicker, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+  if (artKind < 1.5) {
+    let emberShift = 1.0 - duskFracOrRawRailHealth;
+    let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), emberShift * 0.8);
+    return evalTrackSunCore(
+      dir, rc, u0OverR, camSNorm, tEnd, pixAng, starCol,
+      sunDir, sunDist, effAlpha, masterBrightOrSunPower, duskFracOrRawRailHealth,
+      warmth, discTint, coneEdge, q, globalFlicker, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+    );
+  }
+
+  if (artKind < 2.5) {
+    return evalAxialRodCore(
+      dir, rc, u0OverR, halfWOverR, tEnd, pixAng, starCol,
+      masterBrightOrSunPower, duskFracOrRawRailHealth, warmth, q,
+      24.0, l2.z, l2.w, dimGain, baseCol,
+    );
+  }
+
+  if (artKind < 3.5) {
+    return evalLinearStripsCore(dir, warmth, starCol, masterBrightOrSunPower, baseCol);
+  }
+
+  return evalMirrorsCore(
+    dir, rc, u0OverR, halfWOverR, camSNorm, tEnd, surfaceCov, starCol, effAlpha,
+    dayPhase, q, globalFlicker, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, baseCol,
   );
 }
 
@@ -353,7 +572,7 @@ fn evalArtificialSource(
   dir: vec3<f32>,
   rc: f32,
   u0OverR: f32,
-  _halfWOverR: f32,
+  halfWOverR: f32,
   camSNorm: f32,
   tEnd: f32,
   surfaceCov: f32,
@@ -386,27 +605,49 @@ fn evalArtificialSource(
     );
   }
 
-  let localFrac = fract(dayPhase - camSNorm);
-  let delta = (localFrac - 0.5) * SKY_ART_TWO_PI;
-  let toSun = vec3<f32>(q * sin(delta), -u0OverR, rc - q * cos(delta));
-  let sunDist = length(toSun);
-  let sunDir = toSun / max(sunDist, 1e-5);
-  let cosD = cos(delta);
-  let beam = smoothstep(SKY_ART_TRACK_LO, SKY_ART_TRACK_HI, cosD);
-  let sunSNorm = fract(dayPhase + 0.5);
-  let rawRailHealth = skyArtSegHealth(sunSNorm, segCountF, deadMaskF, dimMaskF, dimGain);
-  let railHealth = SKY_ART_DEAD_RAIL_EMBER + (1.0 - SKY_ART_DEAD_RAIL_EMBER) * rawRailHealth;
-  let sunPower = clamp(beam * railHealth * globalFlicker, 0.0, 1.0);
-  let lowAngle = 1.0 - smoothstep(0.15, 0.75, max(sunDir.z, 0.0));
-  let warmth = clamp((lowAngle * 0.5 + (1.0 - rawRailHealth) * 0.45) * smoothstep(0.0, 0.25, sunPower), 0.0, 0.85);
-  let effAlpha = clamp((starAlpha * 1.6) / max(sunDist, 0.08), 0.0045, 0.11);
-  let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), (1.0 - rawRailHealth) * 0.8);
-  let coneEdge = max(effAlpha * 18.0 + pixAng * 2.0, 0.08);
+  if (artKind < 1.5) {
+    let localFrac = fract(dayPhase - camSNorm);
+    let delta = (localFrac - 0.5) * SKY_ART_TWO_PI;
+    let toSun = vec3<f32>(q * sin(delta), -u0OverR, rc - q * cos(delta));
+    let sunDist = length(toSun);
+    let sunDir = toSun / max(sunDist, 1e-5);
+    let cosD = cos(delta);
+    let beam = smoothstep(SKY_ART_TRACK_LO, SKY_ART_TRACK_HI, cosD);
+    let sunSNorm = fract(dayPhase + 0.5);
+    let rawRailHealth = skyArtSegHealth(sunSNorm, segCountF, deadMaskF, dimMaskF, dimGain);
+    let railHealth = SKY_ART_DEAD_RAIL_EMBER + (1.0 - SKY_ART_DEAD_RAIL_EMBER) * rawRailHealth;
+    let sunPower = clamp(beam * railHealth * globalFlicker, 0.0, 1.0);
+    let lowAngle = 1.0 - smoothstep(0.15, 0.75, max(sunDir.z, 0.0));
+    let warmth = clamp((lowAngle * 0.5 + (1.0 - rawRailHealth) * 0.45) * smoothstep(0.0, 0.25, sunPower), 0.0, 0.85);
+    let effAlpha = clamp((starAlpha * 1.6) / max(sunDist, 0.08), 0.0045, 0.11);
+    let discTint = mix(starCol, vec3<f32>(1.0, 0.36, 0.12), (1.0 - rawRailHealth) * 0.8);
+    let coneEdge = max(effAlpha * 18.0 + pixAng * 2.0, 0.08);
 
-  return evalTrackSunCore(
-    dir, rc, u0OverR, camSNorm, tEnd, pixAng, starCol,
-    sunDir, sunDist, effAlpha, sunPower, rawRailHealth, warmth, discTint, coneEdge,
-    q, globalFlicker, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+    return evalTrackSunCore(
+      dir, rc, u0OverR, camSNorm, tEnd, pixAng, starCol,
+      sunDir, sunDist, effAlpha, sunPower, rawRailHealth, warmth, discTint, coneEdge,
+      q, globalFlicker, segCountF, deadMaskF, dimMaskF, dimGain, baseCol,
+    );
+  }
+
+  if (artKind < 2.5) {
+    let cycle = smoothstep(SKY_ART_AXIS_LO, SKY_ART_AXIS_HI, -cos(SKY_ART_TWO_PI * dayPhase));
+    let masterBright = clamp(cycle * globalFlicker, 0.0, 1.0);
+    let duskFrac = 4.0 * cycle * (1.0 - cycle);
+    let warmth = duskFrac * 0.55 * smoothstep(0.0, 0.05, masterBright);
+    return evalAxialRodCore(
+      dir, rc, u0OverR, halfWOverR, tEnd, pixAng, starCol,
+      masterBright, duskFrac, warmth, q, 24.0, deadMaskF, dimMaskF, dimGain, baseCol,
+    );
+  }
+
+  if (artKind < 3.5) {
+    return evalLinearStripsCore(dir, 0.0, starCol, l1.z * globalFlicker, baseCol);
+  }
+
+  return evalMirrorsCore(
+    dir, rc, u0OverR, halfWOverR, camSNorm, tEnd, surfaceCov, starCol, starAlpha,
+    dayPhase, q, globalFlicker, l2.y, l2.z, l2.w, l3.x, l3.y, l3.z, baseCol,
   );
 }
 `;

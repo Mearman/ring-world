@@ -18,6 +18,7 @@ import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
+  maxTileLevelFor,
   PASS_ORDER,
   type PrepassKind,
   QUALITY_LEVEL_OF,
@@ -27,7 +28,6 @@ import {
   type RenderPassFactory,
   type RingSpec,
   TILE_BASE_M,
-  TILE_LEVELS,
   TILE_QUADS,
   type TileData,
   type TileKey,
@@ -1529,6 +1529,7 @@ export class WaterPass implements RenderPass {
     if (!(spanMax > 0) || spanMax >= 0.25 * C) return false;
     const maxAbsDs = Math.max(Math.abs(camDs0), Math.abs(camDs1));
     const maxWaterH = maxSurfaceM + 3;
+    const maxLevel = maxTileLevelFor(C);
     const probe = this.#probeTerrainKey;
 
     for (let fIdx = 0; fIdx < OCCLUSION_RAY_FRACTIONS.length; fIdx++) {
@@ -1536,7 +1537,7 @@ export class WaterPass implements RenderPass {
       const coneSpan = Math.max(TILE_BASE_M, t * spanMax);
       let level = 0;
       let tileEdge = TILE_BASE_M;
-      while (level < TILE_LEVELS - 1 && tileEdge < coneSpan) {
+      while (level < maxLevel && tileEdge < coneSpan) {
         level++;
         tileEdge <<= 1;
       }
@@ -1565,7 +1566,7 @@ export class WaterPass implements RenderPass {
           probe.ts = curTs;
           probe.tu = curTu;
           let tSlot = terrainSource.lookupSlot(probe);
-          while (!tSlot && l < TILE_LEVELS - 1) {
+          while (!tSlot && l < maxLevel) {
             l++;
             curTs = floorMod(
               Math.floor(curTs / 2),

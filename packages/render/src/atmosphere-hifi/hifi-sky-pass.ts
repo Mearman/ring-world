@@ -6,6 +6,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  hasWindowStrips,
   type OverviewData,
   type RenderPass,
   type RingSpec,
@@ -20,6 +21,7 @@ import {
   makeSkyCameraSetup,
   ringAirThicknessM,
   writeSkyCameraUniforms,
+  writeSkyShellUniforms,
 } from '../sky/geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import {
@@ -29,17 +31,18 @@ import {
   prepareOverviewBand,
 } from '../sky/overview.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import { SKY_SHELL_WGSL } from '../sky/shell.wgsl.ts';
 import commonWgsl from './common.wgsl?raw';
 import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
 import { DeferredTextureRetirer } from './retire.ts';
 
-export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
+export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_SHELL_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 
 // The same order as the M1 sky pass this one stands in for: after every opaque pass, so
 // early-Z skips the pixels they cover, and not equal to any of their orders (#338).
 const HIFI_SKY_PASS_ORDER = SKY_PASS_ORDER;
-const HIFI_SKY_UNIFORM_FLOATS = 64; // 12 vec4s + 4 vec4s fallback = 256 bytes
+const HIFI_SKY_UNIFORM_FLOATS = 72; // 12 vec4s + 4 vec4s fallback + 2 vec4s cylShell = 288 bytes
 const HIFI_SKY_UNIFORM_BYTES = HIFI_SKY_UNIFORM_FLOATS * 4;
 
 const CONDITION_SCORE: Record<RingSpec['condition'], number> = {
@@ -497,6 +500,9 @@ export class HifiSkyPass implements RenderPass {
     const sr = finiteNonNeg(starRgb[0], 1) * starLum;
     const sg = finiteNonNeg(starRgb[1], 0.92) * starLum;
     const sb = finiteNonNeg(starRgb[2], 0.85) * starLum;
+    packSkyLightBlock(ring, timeS, this.#lightBlock);
+    const fb = this.#lightBlock;
+
     let sx = 0;
     let sy = 0;
     let sz = 1;
@@ -531,13 +537,40 @@ export class HifiSkyPass implements RenderPass {
       coneEdge = 0.08;
       const art = ring.light.kind === 'artificial' ? ring.light.artificial : null;
       const phase = art ? (((timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1 : 0.5;
-      const dDist = Math.abs(phase - 0.5);
-      sAuxX = clamp(art?.condition ?? 1, 0, 1);
-      sAuxW = smoothstep(0.14, 0.32, dDist);
-      sAuxZ = (1 - sAuxW) * (0.2 + 0.8 * sAuxX);
-      sx = 0;
-      sy = -setup.u0OverR;
-      sz = setup.rc;
+      const artKind = fb[4] ?? 0;
+      const globalFlicker = fb[8] ?? 1;
+      if (artKind < 0.5 || (artKind >= 1.5 && artKind < 2.5)) {
+        const cycle = smoothstep(-0.35, 0.45, -Math.cos(Math.PI * 2 * phase));
+        const masterBright = clamp(cycle * globalFlicker, 0, 1);
+        const duskFrac = 4 * cycle * (1 - cycle);
+        warmth = duskFrac * 0.55 * smoothstep(0, 0.05, masterBright);
+        sAuxZ = masterBright;
+        sAuxW = duskFrac;
+      } else if (artKind < 1.5) {
+        const dDist = Math.abs(phase - 0.5);
+        sAuxX = clamp(art?.condition ?? 1, 0, 1);
+        sAuxW = smoothstep(0.14, 0.32, dDist);
+        sAuxZ = (1 - sAuxW) * (0.2 + 0.8 * sAuxX);
+        sx = 0;
+        sy = -setup.u0OverR;
+        sz = setup.rc;
+      } else if (artKind < 3.5) {
+        const cond = clamp(art?.condition ?? 1, 0, 1);
+        sAuxZ = Math.max(
+          clamp(this.#localLight.sunVisible, 0, 1),
+          clamp(cond * globalFlicker, 0, 1),
+        );
+        sAuxW = 0;
+        warmth = 0;
+      } else {
+        const cycle = smoothstep(-0.32, 0.38, -Math.cos(Math.PI * 2 * phase));
+        const masterBright = clamp(cycle * globalFlicker, 0, 1);
+        const duskFrac = 4 * cycle * (1 - cycle);
+        warmth = duskFrac * 0.45 * smoothstep(0, 0.05, masterBright);
+        sAuxZ = masterBright;
+        sAuxW = duskFrac;
+      }
+      d[29] = warmth;
     }
 
     d[32] = sx;
@@ -567,7 +600,7 @@ export class HifiSkyPass implements RenderPass {
       ehF32 < airOverRF32 &&
       Math.abs(u0NormF32) <= 1 &&
       vTauF32 > 0;
-    const starCover = computeHifiSkyStarCover(
+    let starCover = computeHifiSkyStarCover(
       insideAir,
       skyLightF32,
       ring.atmosphere.density,
@@ -577,13 +610,16 @@ export class HifiSkyPass implements RenderPass {
       airM,
       Math.abs(u0NormF32),
     );
+    if (hasWindowStrips(ring.shell)) {
+      starCover = Math.min(starCover, 0.65);
+    }
     d[44] = res.archBrightness;
     d[45] = airM;
     d[46] = isVac ? 1 : 0;
     d[47] = starCover;
 
-    packSkyLightBlock(ring, timeS, this.#lightBlock);
     for (let i = 0; i < 16; i++) d[48 + i] = this.#lightBlock[i] ?? 0;
+    writeSkyShellUniforms(ring, d, 64);
 
     const starMode = selectHifiSkyStarMode(starCover);
     const pipeline = this.#getPipeline(device, lKind, starMode, insideAir);

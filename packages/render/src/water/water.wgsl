@@ -106,6 +106,8 @@ struct VOut {
   @location(3) worldNormal: vec3<f32>,
   // Precomputed vertex foam drivers: (speedMask, dropMask, crestMask, rapidsBoost)
   @location(4) foamInfo: vec4<f32>,
+  // Cosine and sine of ring angle theta for per-fragment cylinder light rotation
+  @location(5) cylCosSin: vec2<f32>,
 };
 
 fn sincSafeW(x: f32) -> f32 {
@@ -321,6 +323,7 @@ fn computeWaterVert(in: VIn, instIdx: u32, computeFoam: bool) -> VOut {
   } else {
     out.foamInfo = vec4<f32>(0.0);
   }
+  out.cylCosSin = vec2<f32>(cosTheta, sinTheta);
   return out;
 }
 
@@ -576,7 +579,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ndotv = clamp(dot(N, V), wf16(0.001), wf16(1.0));
   let R = reflect(-V, N);
 
-  let L = wvec3(safeNormalizeWater(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0)));
+  var lRaw = safeNormalizeWater(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+  if (frame.ring.x < 50000.0 && frame.light[0].x > 1.5) {
+    let cT = in.cylCosSin.x;
+    let sT = in.cylCosSin.y;
+    lRaw = safeNormalizeWater(
+      vec3<f32>(lRaw.x * cT - lRaw.z * sT, lRaw.y, lRaw.x * sT + lRaw.z * cT),
+      lRaw,
+    );
+  }
+  let L = wvec3(lRaw);
   let sunVis = wf16(clamp(frame.sunDir.w, 0.0, 1.0));
   let sunCol = wvec3(frame.sunColor.rgb);
   let ndotl = max(dot(N, L), wf16(0.0));

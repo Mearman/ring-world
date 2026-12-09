@@ -21,6 +21,12 @@ struct TerrainParams {
   // rgb: linear seabed fallback albedo displayed on water-tagged texels when flat water is suppressed,
   // a: seabed fallback roughness (keeps materialTex tagged as waterMaterial for pIsWater morph checks)
   seabedMaterial: vec4<f32>,
+  // x: stripCount, y: windowFraction, z: stripPhaseRad, w: isEnclosed (0 or 1)
+  cylShell0: vec4<f32>,
+  // x: camSNorm, y: camUNorm, z: invHalfWidthM, w: halfWOverR
+  cylShell1: vec4<f32>,
+  // x: windowDeckWalled (0 or 1), y: invCircumferenceM, zw: unused
+  cylShell2: vec4<f32>,
 };
 
 struct TileInstance {
@@ -63,7 +69,47 @@ struct VOut {
   @location(5) waterState: vec3<f32>,
   // x: resident layer, y: packedParent bitfield
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
+  // x: camera-relative ds (m), y: camera-relative du (m)
+  @location(7) ringCoords: vec2<f32>,
 };
+
+fn terrainWindowInfo(
+  sNorm: f32,
+  uNorm: f32,
+  stripCountF: f32,
+  winFrac: f32,
+  phaseRad: f32,
+  halfWOverR: f32,
+) -> vec3<f32> {
+  if (stripCountF < 0.5 || winFrac <= 0.0) {
+    return vec3<f32>(0.0, 0.0, 3.14159265);
+  }
+  let twoPi: f32 = 6.283185307179586;
+  let count = max(round(stripCountF), 1.0);
+  let clampedWin = clamp(winFrac, 0.0, 0.7);
+  let period = twoPi / count;
+  let halfLand = 0.5 * (1.0 - clampedWin) * period;
+  let halfWin = max(0.5 * clampedWin * period, 1e-4);
+
+  let theta = fract(sNorm) * twoPi;
+  let phi = fract((theta - phaseRad + 0.5 * period) / twoPi) * twoPi;
+  let stripIdx = min(count - 1.0, max(0.0, floor(phi / period)));
+  let deltaRad = phi - stripIdx * period - 0.5 * period;
+  let signedLandRad = halfLand - abs(deltaRad);
+
+  if (signedLandRad >= 0.0) {
+    let curb = select(0.0, 1.0, signedLandRad < 0.005 * period);
+    return vec3<f32>(0.0, curb, signedLandRad);
+  }
+
+  let insideWinRad = -signedLandRad;
+  let bayU = fract((insideWinRad / halfWin) * 2.0);
+  let bayEdge = min(bayU, 1.0 - bayU);
+  let longRib = select(0.0, 1.0, insideWinRad < 0.012 * period || bayEdge < 0.032);
+  let hoopPos = abs(fract(uNorm * max(halfWOverR, 0.5) * 6.0) - 0.5);
+  let hoopRib = select(0.0, 1.0, hoopPos < 0.018);
+  return vec3<f32>(1.0, max(longRib, hoopRib), signedLandRad);
+}
 
 // sin(x) / x without cancellation near 0 (exact to float32 precision everywhere).
 fn sincSafe(x: f32) -> f32 {
@@ -577,6 +623,7 @@ fn computeTerrainVert(in: VIn, instIdx: u32) -> VOut {
   out.cylAndMorph = vec4<f32>(cosTheta, sinTheta, morph, effectiveSuppress);
   out.waterState = vec3<f32>(h - waterLevel, surface.y, surface.z - waterLevel);
   out.layerInfo = vec2<u32>(layer, packedParent);
+  out.ringCoords = vec2<f32>(ds, du);
   return out;
 }
 
@@ -598,6 +645,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let pUvDy = dpdy(pMatUv);
   let rawSignedH = in.waterState.z;
   let rawSignedFw = max(fwidth(rawSignedH), 0.04);
+
+  let fragSNorm = fract(terrain.cylShell1.x + in.ringCoords.x * terrain.cylShell2.y);
+  let fragUNorm = clamp(terrain.cylShell1.y + in.ringCoords.y * terrain.cylShell1.z, -1.0, 1.0);
+  let winInfo = terrainWindowInfo(
+    fragSNorm,
+    fragUNorm,
+    terrain.cylShell0.x,
+    terrain.cylShell0.y,
+    terrain.cylShell0.z,
+    terrain.cylShell1.w,
+  );
+  let isClearWindow = winInfo.x > 0.5 && winInfo.y < 0.5;
 
   let layer = in.layerInfo.x;
   let packedParent = in.layerInfo.y;
@@ -753,6 +812,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     roughness = mix(roughness, 0.22, wetShoreBand * 0.85);
   }
 
+  if (winInfo.y > 0.5) {
+    let steelBase = select(
+      vec3<f32>(0.14, 0.16, 0.19),
+      vec3<f32>(0.42, 0.28, 0.08),
+      winInfo.x < 0.5 && terrain.cylShell2.x > 0.5,
+    );
+    albedo = steelBase;
+    roughness = 0.35;
+    slope = slope * 0.15;
+  }
+
   let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
   let cosTheta = in.cylAndMorph.x;
   let sinTheta = in.cylAndMorph.y;
@@ -820,10 +890,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let shadedAlbedo = calmedAlbedo * brightTrim;
 
   // Hemisphere ambient scaled by star visibility and subtle self-occlusion on away-facing slopes.
+  // Use surface-local localN.z so curved cylinder walls and overhead terrain stay sky-lit.
   let skyOcc = 0.50 + 0.50 * ndotl;
   let skyFill = vec3<f32>(0.15, 0.22, 0.34) * (0.12 + 0.88 * sunVis) * skyOcc;
   let groundFill = vec3<f32>(0.04, 0.035, 0.03) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * localN.z);
 
   let diffuse = shadedAlbedo * sunCol * (ndotl * sunVis * 2.2);
   let color = shadedAlbedo * hemi + diffuse + spec;
@@ -842,7 +913,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let Rw = reflect(-Vw, nw);
     let rUp = clamp(dot(Rw, nw), 0.0, 1.0);
     let horizonLift = pow(1.0 - rUp, 2.2);
-    let skyLight = clamp(L.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
+    let skyLight = clamp(dot(L, nw) * 2.5 + 0.18, 0.0, 1.0) * sunVis;
     let sunFwdBase = max(dot(Rw, L), 0.0);
     let sunFwd2 = sunFwdBase * sunFwdBase;
     let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * sunVis;
@@ -856,6 +927,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let reflWeight = shoreWater * reflFade * clamp(fresnelW * 0.86, 0.0, 0.88);
     let specContribution = min(spec, color);
     outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
+  }
+  if (isClearWindow) {
+    discard;
   }
   return vec4<f32>(outColor, 1.0);
 }

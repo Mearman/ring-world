@@ -1,7 +1,7 @@
 // Shared flat-slab / thin-shell atmosphere model for render-sky and render-atmosphere
 // (docs/tasks/render-atmosphere.md consumes the sky pass's haze parameters and WGSL include
 // so terrain aerial perspective joins the sky pass with < 1% discrepancy at the far plane).
-import type { RingSpec } from '@arcward/core';
+import { isEnclosedShell, type RingSpec } from '@arcward/core';
 
 export interface SkyAtmosParams {
   /** Vertical optical depth across one full air shell (haze * density). */
@@ -23,7 +23,11 @@ export function skyVerticalTau(ring: RingSpec): number {
   const density = finiteNonNeg(ring.atmosphere.density);
   const haze = finiteNonNeg(ring.atmosphere.haze);
   if (density === 0 || haze === 0) return 0;
-  const prod = haze * density;
+  let prod = haze * density;
+  if (isEnclosedShell(ring) && Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+    const scale = Math.min(1, Math.max(0.15, ring.radiusM / 12_000));
+    prod *= scale;
+  }
   return Number.isFinite(prod) ? Math.min(2.5, prod) : 2.5;
 }
 

@@ -8,6 +8,7 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  isEnclosedShell,
   type OverviewData,
   type PrepassKind,
   RENDER_TARGETS,
@@ -426,6 +427,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       !heightsView ||
       !ring ||
       !view ||
+      isEnclosedShell(ring) ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
       !(ring.widthM > 0) ||

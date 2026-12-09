@@ -17,7 +17,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
-import { clampSkyBasinHeightM, writeSkyCameraUniforms } from './geometry.ts';
+import { clampSkyBasinHeightM, writeSkyCameraUniforms, writeSkyShellUniforms } from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
 import {
   buildAlbedoMipLevels,
@@ -25,6 +25,7 @@ import {
   overviewMipCount,
   prepareOverviewBand,
 } from './overview.ts';
+import { SKY_SHELL_WGSL } from './shell.wgsl.ts';
 import skyBodyWgsl from './sky.wgsl?raw';
 
 /** Feature flag gating this pass until m1-integration turns it on by default. */
@@ -43,9 +44,9 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
 export const SKY_PASS_ORDER = 260;
 
 /** Full composed WGSL source for the sky pass. */
-export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
+export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_SHELL_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
 
-const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
+const SKY_UNIFORM_FLOATS = 84; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre + 2 vec4s cylShell = 336 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
 const TWO_PI = Math.PI * 2;
 
@@ -588,14 +589,15 @@ export class SkyPass implements RenderPass {
       const deadMaskF = finiteNonNeg(fb[10], 0);
       const dimMaskF = finiteNonNeg(fb[11], 0);
       const dimGain = finiteOr(fb[12], 1);
-      if (artKind < 0.5) {
+      if (artKind < 0.5 || (artKind >= 1.5 && artKind < 2.5)) {
+        // axis-line (0) and axial-rod (2) share diurnal fade curve.
         const cycle = smoothstep(-0.35, 0.45, -Math.cos(TWO_PI * dayPhase));
         const masterBright = clamp(cycle * globalFlicker, 0, 1);
         const duskFrac = 4 * cycle * (1 - cycle);
         warmth = duskFrac * 0.55 * smoothstep(0, 0.05, masterBright);
         auxZ = masterBright;
         auxW = duskFrac;
-      } else {
+      } else if (artKind < 1.5) {
         const rawFrac = dayPhase - camSNorm;
         const localFrac = rawFrac - Math.floor(rawFrac);
         const delta = (localFrac - 0.5) * TWO_PI;
@@ -622,6 +624,20 @@ export class SkyPass implements RenderPass {
         coneEdge = Math.max(effAlpha * 18, 0.08);
         auxZ = sunPower;
         auxW = rawRailHealth;
+      } else if (artKind < 3.5) {
+        // linear-strips (Rama): wall trenches handle direct emission; track overall cavern brightness.
+        const cond = clamp(finiteOr(fb[6], 1), 0, 1);
+        auxZ = Math.max(sunVis, clamp(cond * globalFlicker, 0, 1));
+        auxW = 0;
+        warmth = 0;
+      } else {
+        // mirrors (O'Neill / Gundam open-type)
+        const cycle = smoothstep(-0.32, 0.38, -Math.cos(TWO_PI * dayPhase));
+        const masterBright = clamp(cycle * globalFlicker, 0, 1);
+        const duskFrac = 4 * cycle * (1 - cycle);
+        warmth = duskFrac * 0.45 * smoothstep(0, 0.05, masterBright);
+        auxZ = masterBright;
+        auxW = duskFrac;
       }
     }
 
@@ -683,6 +699,7 @@ export class SkyPass implements RenderPass {
     d[73] = tintG * 0.011;
     d[74] = tintB * 0.016;
     d[75] = finiteNonNeg(invStarCoreDenom, 1);
+    writeSkyShellUniforms(ring, d, 76);
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 

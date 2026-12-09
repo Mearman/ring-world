@@ -9,6 +9,7 @@
 // 4. Deterministic for identical inputs; `selectTilesInto` allocates nothing per frame.
 import {
   floorMod,
+  maxTileLevelFor,
   type Quality,
   type RingPos,
   type RingSpec,
@@ -249,7 +250,7 @@ function buildFrustumPlanes(
   }
 }
 
-const _frustumSampleDs = new Float64Array(6);
+const _frustumSampleDs = new Float64Array(8);
 
 /**
  * Tests whether a curved cylinder tile [ds0, ds1] x [du0, du1] x [minH, maxH] intersects the
@@ -268,16 +269,19 @@ function tileIntersectsFrustum(
   startPlane: number,
   endPlane: number,
 ): boolean {
-  // Sample cylinder (x, z) at endpoints, midpoint, and extrema (ds = 0, +-pi/2*R) for minH and maxH.
+  // Sample cylinder (x, z) at endpoints, midpoint, and extrema (ds = 0, +-pi/2*R, +-pi*R) for minH and maxH.
   const samples = _frustumSampleDs;
   let sampleCount = 3;
   samples[0] = ds0;
   samples[1] = ds1;
   samples[2] = 0.5 * (ds0 + ds1);
   if (ds0 < 0 && ds1 > 0) samples[sampleCount++] = 0;
-  const qtrC = radiusM * Math.PI * 0.5;
+  const halfC = radiusM * Math.PI;
+  const qtrC = halfC * 0.5;
   if (ds0 < qtrC && ds1 > qtrC) samples[sampleCount++] = qtrC;
   if (ds0 < -qtrC && ds1 > -qtrC) samples[sampleCount++] = -qtrC;
+  if (ds0 < halfC && ds1 > halfC) samples[sampleCount++] = halfC;
+  if (ds0 < -halfC && ds1 > -halfC) samples[sampleCount++] = -halfC;
 
   const invR = 1 / radiusM;
   const rMin = radiusM - minH;
@@ -364,10 +368,20 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const viewportHeight = Number.isFinite(params.viewportHeight) ? params.viewportHeight : 1080;
   const refH = Number.isFinite(params.refH) ? params.refH : 0;
   const frustumCull = params.frustumCull ?? true;
+  const rootLevel = maxTileLevelFor(C);
+  const isCompactCylinder = R < 50_000;
+  const maxAllowedDrawDist = isCompactCylinder
+    ? Math.max(C * 0.5, Math.min(200_000, Math.hypot(C * 0.5, ring.widthM)))
+    : C * 0.5;
   const baseDrawDist =
     params.maxDrawDistM !== undefined && Number.isFinite(params.maxDrawDistM)
-      ? Math.max(0, Math.min(C * 0.5, params.maxDrawDistM))
-      : defaultMaxDrawDist(quality, cam.h - refH, C);
+      ? Math.max(0, Math.min(maxAllowedDrawDist, params.maxDrawDistM))
+      : isCompactCylinder
+        ? Math.max(
+            defaultMaxDrawDist(quality, cam.h - refH, C),
+            Math.min(200_000, Math.hypot(C * 0.5, ring.widthM)),
+          )
+        : defaultMaxDrawDist(quality, cam.h - refH, C);
   const cap =
     params.maxTiles !== undefined && Number.isFinite(params.maxTiles)
       ? Math.max(0, Math.floor(params.maxTiles))
@@ -383,7 +397,9 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   const focalPx = Math.max(1, viewportHeight) / (2 * Math.tan(Math.max(0.1, fovRad) * 0.5));
   const dz = cam.h - refH;
   const minPhysH = -Math.min(R * 0.1, 20_000);
-  const maxPhysH = Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
+  const maxPhysH = isCompactCylinder
+    ? Math.max(500, R * 0.25)
+    : Math.min(R * 0.9, Math.max(ring.rimWallHeightM + 20_000, 50_000));
   const planes = scratch.planes;
 
   if (frustumCull) {
@@ -391,7 +407,7 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
   }
 
   const wasm = getTerrainSelectWasmKernel();
-  if (wasm && TILE_BASE_M === 64 && MAX_TILE_LEVEL === 12) {
+  if (wasm && TILE_BASE_M === 64 && rootLevel === MAX_TILE_LEVEL && !isCompactCylinder) {
     const status = selectTilesIntoWasm(
       wasm,
       C,
@@ -437,6 +453,8 @@ export function selectTilesInto(params: SelectParams, scratch: SelectScratch): n
     dz,
     minPhysH,
     maxPhysH,
+    rootLevel,
+    isCompactCylinder,
   });
 }
 
@@ -578,11 +596,26 @@ function selectTilesIntoTs(
     readonly dz: number;
     readonly minPhysH: number;
     readonly maxPhysH: number;
+    readonly rootLevel: number;
+    readonly isCompactCylinder: boolean;
   },
 ): number {
   const { cam, yaw, pitch } = params;
-  const { C, R, halfW, frustumCull, baseDrawDist, cap, baseLodC, focalPx, dz, minPhysH, maxPhysH } =
-    resolved;
+  const {
+    C,
+    R,
+    halfW,
+    frustumCull,
+    baseDrawDist,
+    cap,
+    baseLodC,
+    focalPx,
+    dz,
+    minPhysH,
+    maxPhysH,
+    rootLevel,
+    isCompactCylinder,
+  } = resolved;
   const explicitBounds = params.heightBoundsM;
   const tileHeightBounds = params.tileHeightBounds;
   let lodC = baseLodC;
@@ -666,10 +699,10 @@ function selectTilesIntoTs(
     if (minDist > maxDrawDist) return;
 
     // Frustum culling: keep an immediate footstep safety ring <= 256 m so fast turns never
-    // flash underfoot. When tile height bounds are known, test all 8 planes (5 3D frustum
-    // planes + 3 height-independent horizontal wedge planes); when unknown, test only the
-    // 3 height-independent horizontal wedge planes across physical ring radii so tall peaks
-    // or rim walls can never be culled while tiles behind the camera are still rejected.
+    // flash underfoot. When tile height bounds are known, test all 8 planes on large rings
+    // (or the 5 3D frustum planes on compact cylinders where curved ceiling tiles span across
+    // the horizontal wedge planes). When unknown, test only the 3 horizontal wedge planes on
+    // large rings and skip compact cylinders so curved walls/ceilings are never clipped.
     if (frustumCull && minDist > Math.min(edgeM, 256)) {
       const bounds = tileHeightBounds?.(level, ts, tu) ?? explicitBounds ?? null;
       const clampedDu0 = Math.max(du0, -halfW - cam.u);
@@ -687,12 +720,12 @@ function selectTilesIntoTs(
             R,
             planes,
             0,
-            8,
+            isCompactCylinder ? 5 : 8,
           )
         ) {
           return;
         }
-      } else {
+      } else if (!isCompactCylinder) {
         if (
           !tileIntersectsFrustum(
             ds0,
@@ -740,11 +773,11 @@ function selectTilesIntoTs(
     pushTile(level, ts, tu, minDist, morphStart, morphEnd, edgeM, viewDot);
   };
 
-  // Seed quadtree roots at MAX_TILE_LEVEL around the camera, handling small-ring wrap without duplicates.
-  const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
-  const nAround = tilesAround(MAX_TILE_LEVEL, C);
+  // Seed quadtree roots at rootLevel around the camera, handling small-ring wrap without duplicates.
+  const rootEdge = tileEdgeM(rootLevel);
+  const nAround = tilesAround(rootLevel, C);
   const camRootTs = floorMod(
-    Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
+    Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << rootLevel)),
     nAround,
   );
   const camRootTu = Math.floor(cam.u / rootEdge);
@@ -774,14 +807,14 @@ function selectTilesIntoTs(
       for (let i = 0; i < nAround && !overflowed; i++) {
         const ts = floorMod(camRootTs + i, nAround);
         for (let tu = tuStart; tu <= tuEnd && !overflowed; tu++) {
-          visit(MAX_TILE_LEVEL, ts, tu);
+          visit(rootLevel, ts, tu);
         }
       }
     } else {
       for (let dts = -span; dts <= span && !overflowed; dts++) {
         const ts = floorMod(camRootTs + dts, nAround);
         for (let tu = tuStart; tu <= tuEnd && !overflowed; tu++) {
-          visit(MAX_TILE_LEVEL, ts, tu);
+          visit(rootLevel, ts, tu);
         }
       }
     }

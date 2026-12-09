@@ -15,6 +15,9 @@ import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   floorMod,
+  hasWindowStrips,
+  isEnclosedShell,
+  maxTileLevelFor,
   PASS_ORDER,
   type PrepassKind,
   type Quality,
@@ -24,8 +27,8 @@ import {
   type RingKey,
   type RingPos,
   type RingSpec,
+  shellOf,
   TILE_BASE_M,
-  TILE_LEVELS,
   TILE_QUADS,
   type TileData,
   type TileKey,
@@ -49,9 +52,11 @@ import {
   type MutableCraftTelemetry,
 } from '../craft/pass.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { deltaAlong } from '../frame/view.ts';
+import { deltaAlong, ringFraction } from '../frame/view.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
+import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { SKY_SHELL_WGSL } from '../sky/shell.wgsl.ts';
 import { composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
   GpuTileCache,
@@ -103,9 +108,9 @@ export const MAX_DRAW_TILES = 1024;
 /** Bytes per TileInstance struct in terrain.wgsl (4 * vec4 = 64 bytes). */
 const TILE_INSTANCE_BYTES = 64;
 const TILE_INSTANCE_FLOATS = TILE_INSTANCE_BYTES / 4;
-/** TerrainParams uniform buffer size: world + waterMaterial + detail + seabedMaterial = 64 bytes. */
+/** TerrainParams uniform buffer size: world + waterMaterial + detail + seabedMaterial + cylShell0..2 = 112 bytes. */
 const WATER_LEVEL_M = 0;
-const TERRAIN_PARAMS_FLOATS = 16;
+const TERRAIN_PARAMS_FLOATS = 28;
 const TERRAIN_PARAMS_BYTES = TERRAIN_PARAMS_FLOATS * 4;
 /** Distant tile levels >= this switch to the stride-2 33x33 coarse grid index buffer (#1055, #1632). */
 const COARSE_MESH_MIN_LEVEL_LOW = 3;
@@ -232,6 +237,33 @@ const TERRAIN_NORMAL_SURFACES_FAR_HOOKED = [
   '    );',
   '  }',
 ].join('\n');
+const TERRAIN_LIGHT_ANCHOR = [
+  '  let L = normalize(frame.sunDir.xyz);',
+  '  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);',
+  '  let sunCol = frame.sunColor.rgb;',
+].join('\n');
+const TERRAIN_LIGHT_HOOKED = [
+  '  var L = normalize(frame.sunDir.xyz);',
+  '  var sunVis = clamp(frame.sunDir.w, 0.0, 1.0);',
+  '  if ((terrain.cylShell0.w > 0.5 || frame.ring.x < 50000.0) && frame.light[0].y > 0.0) {',
+  '    let cylLight = lightSampleAtVec4x4(',
+  '      frame.light[0],',
+  '      frame.light[1],',
+  '      frame.light[2],',
+  '      frame.light[3],',
+  '      fragSNorm,',
+  '      fragUNorm,',
+  '    );',
+  '    let sLoc = cylLight.sunDirLocal;',
+  '    L = normalize(vec3<f32>(',
+  '      sLoc.x * cosTheta - sLoc.z * sinTheta,',
+  '      sLoc.y,',
+  '      sLoc.x * sinTheta + sLoc.z * cosTheta,',
+  '    ));',
+  '    sunVis = clamp(cylLight.sunVisible, 0.0, 1.0);',
+  '  }',
+  '  let sunCol = frame.sunColor.rgb;',
+].join('\n');
 const TERRAIN_LIT_COLOR_ANCHOR = '  let color = shadedAlbedo * hemi + diffuse + spec;';
 const TERRAIN_LIT_COLOR_HOOKED = [
   '  var ao: f32 = 1.0;',
@@ -243,14 +275,30 @@ const TERRAIN_LIT_COLOR_HOOKED = [
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
   '    shadow = shadowAt(in.camRelPos, N);',
   '  }',
-  '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow;',
+  '  let trenchEmit = sunCol * (skyCylTrenchGlow(',
+  '    fragSNorm,',
+  '    fragUNorm,',
+  '    frame.light[0],',
+  '    frame.light[1],',
+  '    frame.light[2],',
+  '    frame.light[3],',
+  '  ) * 14.0);',
+  '  let color = shadedAlbedo * hemi * ao + (diffuse + spec) * shadow + trenchEmit;',
 ].join('\n');
 const TERRAIN_LIT_COLOR_FAR_HOOKED = [
   '  var shadow: f32 = 1.0;',
   '  if (ndotl > 0.0 && sunVis > 1e-5) {',
   '    shadow = shadowAt(in.camRelPos, N);',
   '  }',
-  '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow;',
+  '  let trenchEmit = sunCol * (skyCylTrenchGlow(',
+  '    fragSNorm,',
+  '    fragUNorm,',
+  '    frame.light[0],',
+  '    frame.light[1],',
+  '    frame.light[2],',
+  '    frame.light[3],',
+  '  ) * 14.0);',
+  '  let color = shadedAlbedo * hemi + (diffuse + spec) * shadow + trenchEmit;',
 ].join('\n');
 
 const TERRAIN_SURFACE_HELPERS_WGSL = /* wgsl */ `
@@ -442,6 +490,8 @@ struct PrepassVOut {
   @location(5) waterState: vec2<f32>,
   @location(6) @interpolate(flat) layerInfo: vec2<u32>,
   @location(7) prevClip: vec4<f32>,
+  // x: camera-relative ds (m), y: camera-relative du (m)
+  @location(8) ringCoords: vec2<f32>,
 };
 
 @vertex
@@ -457,6 +507,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   out.waterState = base.waterState.xy;
   out.layerInfo = base.layerInfo;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
+  out.ringCoords = base.ringCoords;
   return out;
 }
 
@@ -469,6 +520,7 @@ struct PrepassFarVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) prevClip: vec4<f32>,
   @location(1) cylCosSin: vec2<f32>,
+  @location(2) ringCoords: vec2<f32>,
 };
 
 @vertex
@@ -478,11 +530,27 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   out.pos = base.pos;
   out.prevClip = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
   out.cylCosSin = base.cylAndMorph.xy;
+  out.ringCoords = base.ringCoords;
   return out;
 }
 
 @fragment
 fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
+  if (terrain.cylShell0.x >= 0.5 && terrain.cylShell0.y > 0.0) {
+    let fragSNorm = fract(terrain.cylShell1.x + in.ringCoords.x * terrain.cylShell2.y);
+    let fragUNorm = clamp(terrain.cylShell1.y + in.ringCoords.y * terrain.cylShell1.z, -1.0, 1.0);
+    let winInfo = terrainWindowInfo(
+      fragSNorm,
+      fragUNorm,
+      terrain.cylShell0.x,
+      terrain.cylShell0.y,
+      terrain.cylShell0.z,
+      terrain.cylShell1.w,
+    );
+    if (winInfo.x > 0.5 && winInfo.y < 0.5) {
+      discard;
+    }
+  }
   let curUv =
     in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
@@ -507,6 +575,21 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   if (surfacesOn) {
     surfDx = dpdx(in.detailCoord);
     surfDy = dpdy(in.detailCoord);
+  }
+  if (terrain.cylShell0.x >= 0.5 && terrain.cylShell0.y > 0.0) {
+    let fragSNorm = fract(terrain.cylShell1.x + in.ringCoords.x * terrain.cylShell2.y);
+    let fragUNorm = clamp(terrain.cylShell1.y + in.ringCoords.y * terrain.cylShell1.z, -1.0, 1.0);
+    let winInfo = terrainWindowInfo(
+      fragSNorm,
+      fragUNorm,
+      terrain.cylShell0.x,
+      terrain.cylShell0.y,
+      terrain.cylShell0.z,
+      terrain.cylShell1.w,
+    );
+    if (winInfo.x > 0.5 && winInfo.y < 0.5) {
+      discard;
+    }
   }
 
   // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
@@ -623,7 +706,7 @@ const TERRAIN_NORMAL_M1_ROTATED = [
   '  );',
 ].join('\n');
 
-/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt/surfaceMat hooks, M1 fsM1 and far surfaces specializations, and opaque prepass. */
+/** Composes terrain.wgsl with invariant clip position, ambientAt/shadowAt/surfaceMat hooks, M1 fsM1 and far surfaces specializations, cylinder lighting/windows, and opaque prepass. */
 export function buildTerrainShaderWgsl(): string {
   if (!terrainWgsl.includes(TERRAIN_POS_ANCHOR)) {
     throw new Error('terrain.wgsl position output anchor not found');
@@ -633,6 +716,9 @@ export function buildTerrainShaderWgsl(): string {
   }
   if (!terrainWgsl.includes(TERRAIN_NORMAL_ANCHOR)) {
     throw new Error('terrain.wgsl normal evaluation anchor not found');
+  }
+  if (!terrainWgsl.includes(TERRAIN_LIGHT_ANCHOR)) {
+    throw new Error('terrain.wgsl lighting vector anchor not found');
   }
   if (!terrainWgsl.includes(TERRAIN_LIT_COLOR_ANCHOR)) {
     throw new Error('terrain.wgsl lighting hook anchor not found');
@@ -645,12 +731,14 @@ export function buildTerrainShaderWgsl(): string {
     .replace(TERRAIN_POS_ANCHOR, TERRAIN_POS_INVARIANT)
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_HOOKED)
+    .replace(TERRAIN_LIGHT_ANCHOR, TERRAIN_LIGHT_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
   // Dedicated M1 entry point avoids compiling evaluateTerrainSurfaceGrad when surfaces are off (#794).
   const hookedM1Fs = terrainWgsl
     .slice(fsIdx)
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_M1_ANCHOR)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_M1_ROTATED)
+    .replace(TERRAIN_LIGHT_ANCHOR, TERRAIN_LIGHT_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_HOOKED);
   // Far surfaces entry point (>= 530 m) omits @group(3) texture fetches, triplanar loops, and ambientAt.
   const hookedSurfacesFarFs = terrainWgsl
@@ -658,9 +746,12 @@ export function buildTerrainShaderWgsl(): string {
     .replace(TERRAIN_FS_ENTRY_ANCHOR, TERRAIN_FS_SURFACES_FAR_ANCHOR)
     .replace(TERRAIN_DETAIL_ANCHOR, TERRAIN_DETAIL_ZERO)
     .replace(TERRAIN_NORMAL_ANCHOR, TERRAIN_NORMAL_SURFACES_FAR_HOOKED)
+    .replace(TERRAIN_LIGHT_ANCHOR, TERRAIN_LIGHT_HOOKED)
     .replace(TERRAIN_LIT_COLOR_ANCHOR, TERRAIN_LIT_COLOR_FAR_HOOKED);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
+    SKY_LIGHT_WGSL,
+    SKY_SHELL_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
     shadowAtWgsl(1),
@@ -1680,6 +1771,7 @@ export class TerrainPass implements RenderPass {
       this.#paramsData[1] = halfW - ctx.view.u;
       this.#paramsData[2] = ctx.ring.rimWallHeightM;
       this.#paramsData[3] = WATER_LEVEL_M;
+      this.#writeShellParams(ctx.ring, cam);
       device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
@@ -1773,6 +1865,7 @@ export class TerrainPass implements RenderPass {
     const u32 = this.#instanceU32;
     const probe = this.#probeKey;
     const keepParentWarm = cache.pool.size < Math.max(16, cache.capacity - 24);
+    const maxLevel = maxTileLevelFor(C);
 
     for (let i = 0; i < drawCount; i++) {
       const isCoarseBatch = i >= fineCount;
@@ -1801,7 +1894,7 @@ export class TerrainPass implements RenderPass {
       let packedParent = (isCoarseFlag | parentIsCoarseFlag | residentIsCoarseFlag) >>> 0;
       if (
         d.residentLevel === k.level &&
-        k.level < TILE_LEVELS - 1 &&
+        k.level < maxLevel &&
         sel.distanceM + edgeM * Math.SQRT2 >= sel.morphStart
       ) {
         probe.level = k.level + 1;
@@ -1966,12 +2059,38 @@ export class TerrainPass implements RenderPass {
     return { capacity, uploadBytesPerFrame };
   }
 
+  #writeShellParams(
+    ring: RingSpec,
+    cam?: { readonly ts0: number; readonly s: number; readonly u: number },
+  ): void {
+    const shell = shellOf(ring);
+    const hasWin = hasWindowStrips(shell);
+    const halfW = Math.max(1, ring.widthM * 0.5);
+    const R = Math.max(1000, ring.radiusM);
+    const C = Math.max(1, ring.circumferenceM);
+    const camSNorm = cam ? ringFraction(cam.ts0, cam.s, C) : 0;
+    const camUNorm = cam ? Math.max(-1, Math.min(1, cam.u / halfW)) : 0;
+    this.#paramsData[16] = hasWin ? shell.stripCount : 0;
+    this.#paramsData[17] = hasWin ? shell.windowFraction : 0;
+    this.#paramsData[18] = hasWin ? shell.stripPhaseRad : 0;
+    this.#paramsData[19] = isEnclosedShell(ring) ? 1 : 0;
+    this.#paramsData[20] = camSNorm;
+    this.#paramsData[21] = camUNorm;
+    this.#paramsData[22] = 1 / halfW;
+    this.#paramsData[23] = halfW / R;
+    this.#paramsData[24] = shell.windowDeck === 'walled' ? 1 : 0;
+    this.#paramsData[25] = 1 / C;
+    this.#paramsData[26] = 0;
+    this.#paramsData[27] = 0;
+  }
+
   #uploadParams(ring: RingSpec): void {
     const halfW = ring.widthM * 0.5;
     this.#paramsData[0] = -halfW;
     this.#paramsData[1] = halfW;
     this.#paramsData[2] = ring.rimWallHeightM;
     this.#paramsData[3] = WATER_LEVEL_M;
+    this.#writeShellParams(ring);
     if (this.#device && this.#paramsBuffer) {
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
@@ -1992,7 +2111,8 @@ export class TerrainPass implements RenderPass {
     let curLevel = level;
     let curTs = ts;
     let curTu = tu;
-    while (curLevel < TILE_LEVELS) {
+    const maxLevel = this.#ring ? maxTileLevelFor(this.#ring.circumferenceM) : MAX_TILE_LEVEL;
+    while (curLevel <= maxLevel) {
       if (pool.getKnownHeightBoundsByCoords(curLevel, curTs, curTu, ringKey, this.#boundsScratch)) {
         // Exact tile pads for skirts/morph variance so steep coastal/ridge tiles near frustum
         // edges are never falsely culled (#1055); coarser ancestor adds a margin for omitted octaves.
@@ -2233,14 +2353,15 @@ export class TerrainPass implements RenderPass {
       outCount++;
     };
 
-    // 1. Pre-seed surrounding MAX_TILE_LEVEL roots so rapid 90/180-deg whips never show holes.
+    // 1. Pre-seed surrounding root-level horizon tiles so rapid 90/180-deg whips never show holes.
     const C = ctx.ring.circumferenceM;
+    const rootLevel = maxTileLevelFor(C);
     const halfW = ctx.ring.widthM * 0.5;
-    const rootEdge = tileEdgeM(MAX_TILE_LEVEL);
-    const nRootAround = tilesAround(MAX_TILE_LEVEL, C);
+    const rootEdge = tileEdgeM(rootLevel);
+    const nRootAround = tilesAround(rootLevel, C);
     const camRootTs = wrapTs(
-      Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << MAX_TILE_LEVEL)),
-      MAX_TILE_LEVEL,
+      Math.floor((cam.ts0 + Math.floor(cam.s / TILE_BASE_M)) / (1 << rootLevel)),
+      rootLevel,
       C,
     );
     const camRootTu = Math.floor(cam.u / rootEdge);
@@ -2250,9 +2371,9 @@ export class TerrainPass implements RenderPass {
     const spanTuEnd = Math.min(maxRimTu, camRootTu + 2);
     const spanTs = Math.min(2, Math.floor((nRootAround - 1) * 0.5));
     for (let dts = -spanTs; dts <= spanTs; dts++) {
-      const rts = wrapTs(camRootTs + dts, MAX_TILE_LEVEL, C);
+      const rts = wrapTs(camRootTs + dts, rootLevel, C);
       for (let rtu = spanTuStart; rtu <= spanTuEnd; rtu++) {
-        emit(MAX_TILE_LEVEL, rts, rtu, 1 + Math.abs(dts) * 100, 1_000, 1);
+        emit(rootLevel, rts, rtu, 1 + Math.abs(dts) * 100, 1_000, 1);
       }
     }
 
@@ -2332,7 +2453,8 @@ export class TerrainPass implements RenderPass {
     const carry = Math.floor(cam.s / TILE_BASE_M);
     const baseTs0 = cam.ts0 + carry;
     const probe = this.#probeKey;
-    for (let level = 0; level < TILE_LEVELS; level++) {
+    const maxLevel = maxTileLevelFor(circumferenceM);
+    for (let level = 0; level <= maxLevel; level++) {
       const edge = tileEdgeM(level);
       probe.level = level;
       probe.ts = wrapTs(Math.floor(baseTs0 / (1 << level)), level, circumferenceM);
