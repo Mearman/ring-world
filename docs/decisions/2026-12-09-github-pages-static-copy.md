@@ -14,6 +14,6 @@ Add an opt-in `pages.yml` workflow that publishes the Vite build to Pages with t
 
 ## Consequences
 
-- The Pages copy is not cross-origin isolated, sends no telemetry and has no admin routes (`docs/ops/github-pages.md`).
-- Deep links on Pages load through a 404 response; browsers load them normally, crawlers may not index them.
-- Any new code that parses the page path or builds a link from an address must use `stripBase` and `withBase`.
+- What the Pages copy cannot do (isolation, telemetry, admin routes, previews) is listed once, in `docs/ops/github-pages.md`.
+- Deep links load through Pages' `404.html`, with a 404 document status.
+- New code that parses the page path or builds a link from an address must use `stripBase`, `withBase` or `addressPath` (`apps/web/src/base-path.ts`).
