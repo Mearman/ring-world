@@ -1,7 +1,9 @@
+import { formatAddress } from '@arcward/address';
+import type { WorldAddress } from '@arcward/core';
 // The deployment sub-path. The game is served from the site root in production, but a GitHub
 // Pages project site serves it under `/<repository>/`. World addresses are path URLs
 // (`/r/<ring>/...`), so every place that reads the page's own path must drop the prefix and
-// every place that builds a link or navigation target must add it. Vite sets
+// every place that builds a link or navigation target must add it (`addressPath` for a world address). Vite sets
 // `import.meta.env.BASE_URL` to `/` or to a path with a leading and trailing slash.
 
 /** The prefix without a trailing slash: `''` at the site root, `'/ring-world'` under a sub-path. */
@@ -14,6 +16,11 @@ export function stripBase(pathname: string, prefix: string = basePrefix()): stri
   if (prefix === '') return pathname;
   if (pathname === prefix) return '/';
   return pathname.startsWith(`${prefix}/`) ? pathname.slice(prefix.length) : pathname;
+}
+
+/** The URL path of a world address under the deployment prefix. */
+export function addressPath(address: WorldAddress, prefix: string = basePrefix()): string {
+  return withBase(formatAddress(address), prefix);
 }
 
 /** Adds the deployment prefix to a root-relative path or path with query or fragment. */

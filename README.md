@@ -10,6 +10,17 @@ the architecture leaves room for them from the start.
 
 **Status:** building milestone M1, "Stand on the ring". Work is split into tasks that agents pick up as GitHub issues; see `AGENTS.md`.
 
+## Getting started
+
+You need Node 22.18 or later and pnpm 10 (no npm or yarn). Then:
+
+```
+pnpm install
+pnpm dev
+```
+
+`pnpm dev` serves the game page locally with the collector Worker in front of it. `pnpm check` is the gate that must pass before a pull request; `AGENTS.md` has the contribution rules, and `docs/ops/github-pages.md` explains the static GitHub Pages copy.
+
 ## Where things live
 
 | Path | What it holds |

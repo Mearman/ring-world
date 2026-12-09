@@ -28,7 +28,7 @@ import {
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
-import { stripBase, withBase } from './base-path.ts';
+import { addressPath, stripBase } from './base-path.ts';
 import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
 import {
@@ -251,7 +251,7 @@ export function startApp(opts: AppOptions): App {
   let keptQuality: Quality | undefined = initialQuality.urlParam;
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
   const link = (a: WorldAddress): string =>
-    appendKeptQueryExtras(withBase(formatAddress(a)), {
+    appendKeptQueryExtras(addressPath(a), {
       telemetry: keptTelemetry,
       quality: keptQuality,
       tour: keptTour,
