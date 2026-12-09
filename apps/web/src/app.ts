@@ -271,7 +271,8 @@ export function startApp(opts: AppOptions): App {
     flushMs: 10_000,
     dev,
   };
-  if (opts.telemetry !== undefined) hubOpts.telemetry = opts.telemetry;
+  if (import.meta.env.ARCWARD_TELEMETRY === 'off') hubOpts.telemetry = false;
+  else if (opts.telemetry !== undefined) hubOpts.telemetry = opts.telemetry;
   const hub = startHub(hubOpts);
   stops.push(() => hub.stop());
   obs.event('boot.obs', { ms: performance.now() - t0 });

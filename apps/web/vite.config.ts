@@ -35,7 +35,11 @@ function buildId(command: string): string {
 }
 
 export default defineConfig(({ command }) => ({
-  define: { 'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildId(command)) },
+  define: {
+    'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildId(command)),
+    // `off` in the GitHub Pages build (scripts/build-pages.mjs): there is no collector to send to.
+    'import.meta.env.ARCWARD_TELEMETRY': JSON.stringify(process.env.ARCWARD_TELEMETRY ?? 'on'),
+  },
   // Workers are ES modules in development and in the build.
   worker: { format: 'es' },
   build: {
