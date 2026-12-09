@@ -2,7 +2,19 @@
 // cooperating with `fly/system.ts` (order 100) for walk <-> fly mode switching.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  type Ground,
+  hasWindowStrips,
+  INPUT_BUTTONS,
+  isEnclosedShell,
+  type RingPos,
+  type RingSpec,
+  shellOf,
+  stripInfoAt,
+} from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
@@ -11,6 +23,7 @@ import { isCraftControllingView } from '../craft/control.ts';
 import { type WaterMove, waterStep } from '../water/controller.ts';
 import { dryWaterState, getWaterState, sharedRingContext } from '../water/state.ts';
 import {
+  CAPSULE_RADIUS_M,
   type CapsuleState,
   createCapsuleState,
   createFlatGround,
@@ -243,6 +256,7 @@ export function placePlayer(
   const placed = resolvePlacement(ground, target, {
     circumferenceM: ring?.circumferenceM,
     widthM: ring?.widthM,
+    shell: ring?.shell,
     ...opts,
   });
   setMode(world, placed.mode);
@@ -301,6 +315,44 @@ function resetRuntimeOnRingDetach(world: World): void {
   rt.capsule.grounded = false;
   rt.capsule.onSteepSlope = false;
   resetTraversalFeelMotion(rt.feel);
+}
+
+function enforceCylinderWalkBounds(capsule: CapsuleState, ring: RingSpec): void {
+  const foot = getFootPos(capsule, ring.circumferenceM, scratchFoot);
+  if (isEnclosedShell(ring) && Number.isFinite(ring.widthM) && ring.widthM > 0) {
+    const maxU = Math.max(0, ring.widthM * 0.5 - CAPSULE_RADIUS_M);
+    if (foot.u > maxU) {
+      capsule.localU -= foot.u - maxU;
+      if (capsule.velU > 0) capsule.velU = 0;
+    } else if (foot.u < -maxU) {
+      capsule.localU += -maxU - foot.u;
+      if (capsule.velU < 0) capsule.velU = 0;
+    }
+  }
+  const shell = shellOf(ring);
+  if (
+    hasWindowStrips(shell) &&
+    shell.windowDeck === 'walled' &&
+    Number.isFinite(ring.radiusM) &&
+    ring.radiusM > 0
+  ) {
+    const sNorm = floorMod(absS(foot), ring.circumferenceM) / ring.circumferenceM;
+    const info = stripInfoAt(sNorm, shell);
+    const marginRad = Math.min(
+      info.stripHalfLandRad * 0.25,
+      CAPSULE_RADIUS_M / Math.max(100, ring.radiusM),
+    );
+    if (info.signedLandRad < marginRad) {
+      const pushM = (marginRad - info.signedLandRad) * ring.radiusM;
+      if (info.deltaRad >= 0) {
+        capsule.localS -= pushM;
+        if (capsule.velS > 0) capsule.velS = 0;
+      } else {
+        capsule.localS += pushM;
+        if (capsule.velS < 0) capsule.velS = 0;
+      }
+    }
+  }
 }
 
 /**
@@ -509,6 +561,7 @@ export const system: System = {
       stepDynamicFov(view, resolvedSpeed, dtS, reducedMotion);
     }
 
+    enforceCylinderWalkBounds(rt.capsule, ring);
     getFootPos(rt.capsule, C, scratchFoot);
     view.pos.ts0 = scratchFoot.ts0;
     view.pos.s = scratchFoot.s;

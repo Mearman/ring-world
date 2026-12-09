@@ -1,6 +1,6 @@
 // Pure rotating-ring cylindrical kinematics and atmosphere density model
 // (docs/design/01-physics-and-scale.md, docs/tasks/sim-flycycle-and-boost.md).
-import type { RingSpec } from '@arcward/core';
+import { isEnclosedShell, type RingSpec } from '@arcward/core';
 import { STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import {
   AIR_THICKNESS_1G_M,
@@ -38,12 +38,25 @@ export function ringOmegaRadS(
 
 /**
  * Atmosphere slab thickness for `ring`, metres. Local mirror of `ringAirThicknessM` in
- * `packages/render/src/sky/geometry.ts:102-106` so aerodynamic drag reaches exact zero at
- * the visible atmosphere top (`30 km` at 1 g with tall rims).
+ * `packages/render/src/sky/geometry.ts` so aerodynamic drag reaches exact zero at the
+ * visible atmosphere top (`radiusM` for enclosed cylinders; `30 km` at 1 g capped by
+ * `0.95 * rimWallHeightM` on open rings).
  */
 export function craftAirThicknessM(
-  ring: Pick<RingSpec, 'gravityG' | 'rimWallHeightM'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'gravityG' | 'rimWallHeightM'> & Partial<Pick<RingSpec, 'radiusM' | 'shell'>>)
+    | null
+    | undefined,
 ): number {
+  if (
+    ring &&
+    isEnclosedShell(ring) &&
+    typeof ring.radiusM === 'number' &&
+    Number.isFinite(ring.radiusM) &&
+    ring.radiusM > 0
+  ) {
+    return ring.radiusM;
+  }
   const g = Math.max(0.1, safeGravityG(ring));
   const scaled = AIR_THICKNESS_1G_M / g;
   const rimH = ring?.rimWallHeightM;
@@ -54,10 +67,15 @@ export function craftAirThicknessM(
 /**
  * Relative atmospheric density at height `heightM` above datum (1 = Earth sea level).
  * Returns exact `0` on vacuum rings (`atmosphere.density <= 0`) and at/above `craftAirThicknessM`,
- * with a smooth cubic Hermite taper across the top 15% of the atmosphere slab.
+ * with a smooth cubic Hermite taper across the top 15% of open-ring slabs and pressurized air
+ * throughout enclosed cylinder interiors.
  */
 export function airDensityAt(
-  ring: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> &
+        Partial<Pick<RingSpec, 'radiusM' | 'shell'>>)
+    | null
+    | undefined,
   heightM: number,
 ): number {
   if (!ring) return 0;
@@ -69,6 +87,7 @@ export function airDensityAt(
   if (!(topM > 0) || h >= topM) return 0;
   const scaleHeightM = EARTH_SCALE_HEIGHT_M / g;
   const base = d0 * Math.exp(-Math.max(0, h) / scaleHeightM);
+  if (isEnclosedShell(ring)) return base;
   const fadeStart = topM * (1 - ATMOSPHERE_FADE_FRACTION);
   if (h <= fadeStart) return base;
   const t = (h - fadeStart) / (topM - fadeStart);

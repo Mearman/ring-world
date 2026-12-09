@@ -45,12 +45,18 @@ export function applyWheel(fly: FlyState, wheelDeltaPx: number): void {
  * is level; jump and crouch move straight up and down (along h). The move vector is
  * limited to length 1 so diagonals are not faster.
  */
+export interface FlyBounds {
+  readonly maxAltM?: number;
+  readonly maxAbsU?: number;
+}
+
 export function flyStep(
   view: View,
   fly: FlyState,
   input: TickInput,
   circumferenceM: number,
   dtS: number,
+  bounds?: FlyBounds,
 ): void {
   if (
     !Number.isFinite(dtS) ||
@@ -98,9 +104,15 @@ export function flyStep(
 
   const pos = view.pos;
   const nextS = pos.s + dS;
-  const nextU = pos.u + dU;
-  const nextH = pos.h + dH;
+  let nextU = pos.u + dU;
+  let nextH = pos.h + dH;
   if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) return;
+  if (bounds?.maxAbsU !== undefined && Number.isFinite(bounds.maxAbsU) && bounds.maxAbsU >= 0) {
+    nextU = Math.min(bounds.maxAbsU, Math.max(-bounds.maxAbsU, nextU));
+  }
+  if (bounds?.maxAltM !== undefined && Number.isFinite(bounds.maxAltM)) {
+    nextH = Math.min(nextH, bounds.maxAltM);
+  }
   pos.s = nextS;
   pos.u = nextU;
   pos.h = nextH;
@@ -135,6 +147,7 @@ export function flyStepSmooth(
   dtS: number,
   vel: FlyDampedVelocity,
   dampingRatePerS: number,
+  bounds?: FlyBounds,
 ): number {
   if (
     !Number.isFinite(dtS) ||
@@ -218,9 +231,22 @@ export function flyStepSmooth(
 
   const pos = view.pos;
   const nextS = pos.s + dS;
-  const nextU = pos.u + dU;
-  const nextH = pos.h + dH;
+  let nextU = pos.u + dU;
+  let nextH = pos.h + dH;
   if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) return 0;
+  if (bounds?.maxAbsU !== undefined && Number.isFinite(bounds.maxAbsU) && bounds.maxAbsU >= 0) {
+    if (nextU > bounds.maxAbsU) {
+      nextU = bounds.maxAbsU;
+      if (vel.velU > 0) vel.velU = 0;
+    } else if (nextU < -bounds.maxAbsU) {
+      nextU = -bounds.maxAbsU;
+      if (vel.velU < 0) vel.velU = 0;
+    }
+  }
+  if (bounds?.maxAltM !== undefined && Number.isFinite(bounds.maxAltM) && nextH > bounds.maxAltM) {
+    nextH = bounds.maxAltM;
+    if (vel.velH > 0) vel.velH = 0;
+  }
   pos.s = nextS;
   pos.u = nextU;
   pos.h = nextH;

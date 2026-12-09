@@ -14,7 +14,7 @@ import {
   type TransitSnapshotAudioInput,
   type TransitStationAudioKind,
 } from '@arcward/audio';
-import type { RingPos, RingSpec } from '@arcward/core';
+import { isEnclosedShell, type RingPos, type RingSpec } from '@arcward/core';
 import type { TransitStation } from '@arcward/worldgen';
 import {
   AUDIO_CAPTIONS_CUE_EVENT,
@@ -108,6 +108,9 @@ function directionToSnapshotString(
 function computeSlabThicknessM(spec: RingSpec | undefined): number {
   if (!spec) return DEFAULT_AIR_THICKNESS_M;
   if (!Number.isFinite(spec.atmosphere.density) || !(spec.atmosphere.density > 0)) return 0;
+  if (isEnclosedShell(spec) && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
+    return spec.radiusM;
+  }
   const g = Number.isFinite(spec.gravityG) ? Math.max(0.1, spec.gravityG) : 1;
   const ideal = DEFAULT_AIR_THICKNESS_M / g;
   const rimCap = Number.isFinite(spec.rimWallHeightM)

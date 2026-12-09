@@ -2,6 +2,7 @@
 import {
   floorMod,
   fromAbsS,
+  isEnclosedShell,
   type RingOverrides,
   type RingPos,
   type RingSpec,
@@ -109,10 +110,19 @@ export function computeHotSwapTransform(input: HotSwapTransformInput): HotSwapTr
     const oldGround = finiteOr(safeInput.oldGroundH as number, 0);
     const newGround = finiteOr(safeInput.newGroundH as number, 0);
     const clearance = Math.max(0, rawPos.h - oldGround);
+    let altM = newGround + clearance;
+    if (
+      newSpec &&
+      isEnclosedShell(newSpec) &&
+      Number.isFinite(newSpec.radiusM) &&
+      newSpec.radiusM > 0
+    ) {
+      altM = Math.min(altM, Math.max(newGround + 20, newSpec.radiusM * 0.92));
+    }
     return {
       spawn,
       look: safeLook,
-      altM: newGround + clearance,
+      altM,
       timeS,
       dayFraction,
     };

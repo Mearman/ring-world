@@ -1,4 +1,10 @@
-import { deltaPosS, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  deltaPosS,
+  INPUT_BUTTONS,
+  isEnclosedShell,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
 import { discretePressCount } from '../core/input.ts';
 import type { System, World } from '../core/types.ts';
 import { copyPos, DEFAULT_FOV_RAD, DEFAULT_SPEED_LOG10 } from '../core/world.ts';
@@ -82,11 +88,18 @@ export const system: System = {
     if ((discretePressCount(input, INPUT_BUTTONS.flyToggle, 'flyTogglePresses') & 1) === 1) {
       view.mode = view.mode === 'fly' ? 'walk' : 'fly';
     }
+    const bounds =
+      ring && isEnclosedShell(ring)
+        ? {
+            maxAltM: Math.max(10, ring.radiusM * 0.94),
+            maxAbsU: Math.max(0, ring.widthM * 0.5 - 2),
+          }
+        : undefined;
 
     if (!feelEnabled) {
       applyWheel(fly, wheelDelta);
       if (!ring || world.path || view.mode !== 'fly') return;
-      flyStep(view, fly, input, ring.circumferenceM, dtS);
+      flyStep(view, fly, input, ring.circumferenceM, dtS, bounds);
       return;
     }
 
@@ -133,6 +146,7 @@ export const system: System = {
       dtS,
       rt.vel,
       TRAVERSAL_FEEL.flyDampingRatePerS,
+      bounds,
     );
     stepDynamicFov(view, speedMps, dtS, isTraversalFeelReducedMotion(world));
 

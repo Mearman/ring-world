@@ -1,6 +1,14 @@
 // ?flags=ui-onboarding-and-privacy: mounts @arcward/ui (including first-run telemetry
 // notice, contextual onboarding hints, and survey reticle) over the walking skeleton.
-import { absS, type DebugHop, deltaPosS, fromAbsS, PROTOCOL_VERSION } from '@arcward/core';
+import {
+  absS,
+  type DebugHop,
+  deltaPosS,
+  fromAbsS,
+  PROTOCOL_VERSION,
+  type RingSpec,
+  shellOf,
+} from '@arcward/core';
 import { dayFractionAt, dayLengthS, ringSpectacles, timeForDayFraction } from '@arcward/light';
 import { obs, setTelemetry, telemetryEnabled } from '@arcward/obs';
 import { presets as ringPresets } from '@arcward/ringspec';
@@ -43,7 +51,26 @@ export function buildNavigationUrl(path: string, currentSearch: string, origin: 
 }
 
 function labelPreset(id: string): string {
-  return id.charAt(0).toUpperCase() + id.slice(1);
+  return id
+    .split('-')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function shellAndLightMeta(spec: RingSpec) {
+  return {
+    shell: shellOf(spec),
+    lightKind: spec.light.kind,
+    ...(spec.light.kind === 'artificial'
+      ? {
+          artificialKind: spec.light.artificial.kind,
+          ...(spec.light.artificial.cycleMode !== undefined
+            ? { cycleMode: spec.light.artificial.cycleMode }
+            : {}),
+        }
+      : {}),
+  };
 }
 
 /**
@@ -169,6 +196,7 @@ const flag: FeatureFlag = {
                 dayLengthS: dayLen,
                 gravityG: liveSpec.gravityG,
                 spectacles: ringSpectacles(liveSpec),
+                ...shellAndLightMeta(liveSpec),
                 ...(explore.enabled
                   ? {
                       circumferenceM: liveSpec.circumferenceM,
@@ -337,6 +365,7 @@ const flag: FeatureFlag = {
                 dayLengthS: dayLengthS(u.spec),
                 gravityG: u.spec.gravityG,
                 spectacles: ringSpectacles(u.spec),
+                ...shellAndLightMeta(u.spec),
                 ...(explore.enabled
                   ? {
                       circumferenceM: u.spec.circumferenceM,

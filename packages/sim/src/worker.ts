@@ -16,6 +16,7 @@ import {
   INPUT_SNAPSHOT_BYTES,
   type InputState,
   isCraftTier,
+  isEnclosedShell,
   type MainToSim,
   readInput,
   type SimInit,
@@ -371,6 +372,9 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     if (!ring) return;
     const cur = world.view.pos;
     const look: readonly [number, number] = [world.view.yaw, world.view.pitch];
+    const enclosed = isEnclosedShell(ring);
+    const maxAltM = enclosed ? Math.max(10, ring.radiusM * 0.94) : undefined;
+    const maxAbsU = enclosed ? Math.max(0, ring.widthM * 0.5 - 2) : undefined;
     switch (hop.kind) {
       case 'ground':
         if (isCraftMounted(world)) dismountCraft(world);
@@ -389,20 +393,24 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
         const dh = hop.dh ?? 0;
         if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(dh)) return;
         const nextS = cur.s + ds;
-        const nextU = cur.u + du;
-        const nextH = cur.h + dh;
+        let nextU = cur.u + du;
+        let nextH = cur.h + dh;
         if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) return;
+        if (maxAbsU !== undefined) nextU = Math.min(maxAbsU, Math.max(-maxAbsU, nextU));
+        if (maxAltM !== undefined) nextH = Math.min(nextH, maxAltM);
         setMode(world, 'fly');
         dryWaterState(getWaterState(world));
         teleport(world, { ts0: cur.ts0, s: nextS, u: nextU, h: nextH }, look);
         break;
       }
-      case 'altitude':
+      case 'altitude': {
         if (!Number.isFinite(hop.altM)) return;
+        const altM = maxAltM !== undefined ? Math.min(hop.altM, maxAltM) : hop.altM;
         setMode(world, 'fly');
         dryWaterState(getWaterState(world));
-        teleport(world, { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM }, look);
+        teleport(world, { ts0: cur.ts0, s: cur.s, u: cur.u, h: altM }, look);
         break;
+      }
     }
     writeViewSnapshot(r);
     sendView(world);

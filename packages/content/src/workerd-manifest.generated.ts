@@ -36,8 +36,11 @@ import provinceStyleStillwaterPans from './province-styles/stillwater-pans.json'
   type: 'json',
 };
 import ringClassBishop from './ring-classes/bishop.json' with { type: 'json' };
+import ringClassColonyClosed from './ring-classes/colony-closed.json' with { type: 'json' };
 import ringClassGreat from './ring-classes/great.json' with { type: 'json' };
+import ringClassOneill from './ring-classes/oneill.json' with { type: 'json' };
 import ringClassOrbital from './ring-classes/orbital.json' with { type: 'json' };
+import ringClassRama from './ring-classes/rama.json' with { type: 'json' };
 import ringClassSmall from './ring-classes/small.json' with { type: 'json' };
 import ringClassTuned from './ring-classes/tuned.json' with { type: 'json' };
 import starClassBinary from './star-classes/binary.json' with { type: 'json' };
@@ -57,8 +60,11 @@ import waterLookTurquoiseShallows from './water/turquoise-shallows.json' with { 
 export const WORKERD_CONTENT_MODULES: ContentModules = {
   ringClasses: {
     './ring-classes/bishop.json': ringClassBishop,
+    './ring-classes/colony-closed.json': ringClassColonyClosed,
     './ring-classes/great.json': ringClassGreat,
+    './ring-classes/oneill.json': ringClassOneill,
     './ring-classes/orbital.json': ringClassOrbital,
+    './ring-classes/rama.json': ringClassRama,
     './ring-classes/small.json': ringClassSmall,
     './ring-classes/tuned.json': ringClassTuned,
   },

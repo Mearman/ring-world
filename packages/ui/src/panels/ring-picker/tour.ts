@@ -12,6 +12,9 @@ export const TOUR_PRESET_ORDER: readonly RingClass[] = [
   'tuned',
   'small',
   'bishop',
+  'oneill',
+  'colony-closed',
+  'rama',
 ];
 
 export type TourViewId = 'ground' | 'arch';

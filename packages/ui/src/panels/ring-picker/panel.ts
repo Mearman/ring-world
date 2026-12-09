@@ -1,6 +1,16 @@
 // Ring picker: switch class preset, start a new world with a random name, and the ring's facts.
 import { formatAddress, randomRingName } from '@arcward/address';
-import type { WorldAddress } from '@arcward/core';
+import type {
+  ArtificialLightKind,
+  EnclosureKind,
+  EndcapFeatures,
+  EndcapShape,
+  LinearStripCycleMode,
+  MacroLayoutKind,
+  RingOverrides,
+  WindowDeckMode,
+  WorldAddress,
+} from '@arcward/core';
 import { collapsibleHeader, h, setText, uid } from '../../dom.ts';
 import { formatDuration, formatGravity, formatLength } from '../../format.ts';
 import type { Panel, UiApi } from '../../types.ts';
@@ -47,6 +57,41 @@ export const RING_PICKER_CSS = `
 .aw-p-ring-picker .aw-keep-view-row[hidden] {
   display: none;
 }
+.aw-p-ring-picker .aw-shell-panel {
+  margin-top: 0.65em;
+  padding-top: 0.55em;
+  border-top: 1px solid var(--aw-line);
+  display: flex;
+  flex-direction: column;
+  gap: 0.35em;
+}
+.aw-p-ring-picker .aw-shell-panel[hidden] {
+  display: none;
+}
+.aw-p-ring-picker .aw-shell-row {
+  gap: 0.4em;
+  align-items: center;
+}
+.aw-p-ring-picker .aw-shell-row[hidden] {
+  display: none;
+}
+.aw-p-ring-picker .aw-shell-row > label {
+  min-width: 6.8em;
+  font-size: 0.9em;
+}
+.aw-p-ring-picker .aw-shell-row > input[type="range"] {
+  min-height: 24px;
+  cursor: pointer;
+}
+.aw-p-ring-picker .aw-shell-row > select {
+  min-height: 24px;
+}
+.aw-p-ring-picker .aw-shell-row > output {
+  min-width: 2.8em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9em;
+}
 .aw-p-ring-picker input.aw-keep-view {
   -webkit-appearance: none;
   appearance: none;
@@ -90,6 +135,7 @@ export const RING_PICKER_CSS = `
 }
 .aw-p-ring-picker button:focus-visible,
 .aw-p-ring-picker select:focus-visible,
+.aw-p-ring-picker input[type="range"]:focus-visible,
 .aw-p-ring-picker input.aw-keep-view:focus-visible {
   outline: 2px solid #9be6ff;
   outline-offset: 2px;
@@ -129,6 +175,7 @@ export const RING_PICKER_CSS = `
   }
   .aw-p-ring-picker button:focus-visible,
   .aw-p-ring-picker select:focus-visible,
+  .aw-p-ring-picker input[type="range"]:focus-visible,
   .aw-p-ring-picker input.aw-keep-view:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
@@ -420,6 +467,136 @@ const panel: Panel = {
     );
     orreryBox.hidden = true;
 
+    let shellOpen = false;
+    const shellPanelId = uid('shell');
+    const shellBtn = h(
+      'button',
+      {
+        type: 'button',
+        'aria-expanded': 'false',
+        'aria-controls': shellPanelId,
+        'data-role': 'shell-toggle',
+        style:
+          'padding:0.12em 0.5em;min-height:24px;flex:0 0 auto;text-transform:none;letter-spacing:normal;font-weight:500',
+        title: 'Configure cylinder enclosure, window strips, deck mode, and lighting',
+      },
+      'Shell',
+    );
+
+    const makeShellSelect = (
+      labelText: string,
+      controlName: string,
+      items: readonly (readonly [string, string])[],
+    ) => {
+      const selId = uid(`shell-${controlName}`);
+      const sel = h(
+        'select',
+        { id: selId, class: 'aw-grow', 'data-shell-control': controlName },
+        ...items.map(([val, text]) => h('option', { value: val }, text)),
+      );
+      const row = h(
+        'div',
+        { class: 'aw-row aw-shell-row', 'data-shell-row': controlName },
+        h('label', { for: selId }, labelText),
+        sel,
+      );
+      return { row, select: sel };
+    };
+
+    const enclosureCtrl = makeShellSelect('Enclosure', 'enclosure', [
+      ['open-rim', 'Open rim'],
+      ['enclosed', 'Enclosed cylinder'],
+    ]);
+    const lightingCtrl = makeShellSelect('Lighting', 'lighting', [
+      ['mirrors', "Mirrors — O'Neill"],
+      ['axial-rod', 'Axial rod — Closed'],
+      ['linear-strips', 'Linear strips — Rama'],
+      ['axis-line', 'Axis line'],
+      ['track-sun', 'Track sun'],
+      ['orbital', 'Orbital'],
+      ['squares', 'Shadow squares'],
+    ]);
+    const stripCountCtrl = makeShellSelect('Strips', 'stripCount', [
+      ['0', 'Solid 360°'],
+      ['2', '2 strips'],
+      ['3', '3 strips'],
+      ['4', '4 strips'],
+      ['6', '6 strips'],
+    ]);
+
+    const winFracId = uid('shell-windowFraction');
+    const winFracInput = h('input', {
+      id: winFracId,
+      type: 'range',
+      min: '0',
+      max: '0.7',
+      step: '0.05',
+      value: '0',
+      class: 'aw-grow',
+      'data-shell-control': 'windowFraction',
+    });
+    const winFracOut = h('output', { for: winFracId, 'data-shell-output': 'windowFraction' }, '0%');
+    const winFracRow = h(
+      'div',
+      { class: 'aw-row aw-shell-row', 'data-shell-row': 'windowFraction' },
+      h('label', { for: winFracId }, 'Windows'),
+      winFracInput,
+      winFracOut,
+    );
+
+    const windowDeckCtrl = makeShellSelect('Window deck', 'windowDeck', [
+      ['walkable', 'Walkable glass'],
+      ['walled', 'Walled barrier'],
+    ]);
+    const endcapShapeCtrl = makeShellSelect('Endcaps', 'endcapShape', [
+      ['flat', 'Flat'],
+      ['hemisphere', 'Hemisphere'],
+      ['bowl', 'Bowl'],
+    ]);
+    const endcapFeaturesCtrl = makeShellSelect('Pole features', 'endcapFeatures', [
+      ['none', 'None'],
+      ['docking-hub', 'Docking hub'],
+      ['rama-poles', 'Rama poles'],
+    ]);
+    const macroLayoutCtrl = makeShellSelect('Layout', 'macroLayout', [
+      ['standard', 'Standard'],
+      ['annular-sea', 'Annular sea'],
+    ]);
+    const cycleModeCtrl = makeShellSelect('Light cycle', 'cycleMode', [
+      ['raman-ramp', 'Raman ramp'],
+      ['diurnal', 'Diurnal'],
+      ['steady', 'Steady'],
+    ]);
+
+    const shellApplyBtn = h('button', { type: 'button', 'data-shell-action': 'apply' }, 'Apply');
+    const shellResetBtn = h('button', { type: 'button', 'data-shell-action': 'reset' }, 'Reset');
+    const shellBox = h(
+      'div',
+      {
+        id: shellPanelId,
+        class: 'aw-shell-panel',
+        role: 'region',
+        'aria-label': 'Shell and lighting',
+        'data-shell': 'panel',
+      },
+      enclosureCtrl.row,
+      lightingCtrl.row,
+      stripCountCtrl.row,
+      winFracRow,
+      windowDeckCtrl.row,
+      endcapShapeCtrl.row,
+      endcapFeaturesCtrl.row,
+      macroLayoutCtrl.row,
+      cycleModeCtrl.row,
+      h(
+        'div',
+        { class: 'aw-row', style: 'gap:0.4em;justify-content:flex-end' },
+        shellResetBtn,
+        shellApplyBtn,
+      ),
+    );
+    shellBox.hidden = true;
+
     const facts = {
       radius: h('dd'),
       width: h('dd'),
@@ -454,6 +631,7 @@ const panel: Panel = {
       dl,
       orreryBox,
       tourBox,
+      shellBox,
     );
     const header = collapsibleHeader('Ring', body);
     header.heading.style.alignItems = 'center';
@@ -466,7 +644,7 @@ const panel: Panel = {
     header.button.addEventListener('click', () => {
       if (!destroyed && header.isExpanded()) api.releaseGameInput?.();
     });
-    header.heading.append(orreryBtn);
+    header.heading.append(shellBtn, orreryBtn);
     el.append(header.heading, body);
 
     const syncTourUi = () => {
@@ -482,6 +660,51 @@ const panel: Panel = {
       for (const [id, btn] of timeButtons) {
         btn.setAttribute('aria-pressed', id === activeTime ? 'true' : 'false');
       }
+    };
+
+    const updateShellRowVisibility = () => {
+      const sc = Math.max(0, Math.round(Number(stripCountCtrl.select.value) || 0));
+      const isEnclosed = enclosureCtrl.select.value === 'enclosed';
+      const isLinearStrips = lightingCtrl.select.value === 'linear-strips';
+      const rawWf = Number(winFracInput.value);
+      const wf = Number.isFinite(rawWf) ? Math.min(0.7, Math.max(0, rawWf)) : 0;
+      setText(winFracOut, `${Math.round(wf * 100)}%`);
+      winFracRow.hidden = sc === 0;
+      windowDeckCtrl.row.hidden = sc === 0;
+      endcapShapeCtrl.row.hidden = !isEnclosed;
+      endcapFeaturesCtrl.row.hidden = !isEnclosed;
+      cycleModeCtrl.row.hidden = !isLinearStrips;
+    };
+
+    const syncShellFromState = () => {
+      const ov = state.address.overrides ?? {};
+      const sh = state.ring.shell;
+      enclosureCtrl.select.value = ov.enclosure ?? sh?.enclosure ?? 'open-rim';
+      const lightOpt =
+        ov.light === 'squares' || ov.light === 'orbital'
+          ? ov.light
+          : (ov.artificialKind ??
+            (state.ring.lightKind === 'squares' || state.ring.lightKind === 'orbital'
+              ? state.ring.lightKind
+              : (state.ring.artificialKind ?? 'axis-line')));
+      lightingCtrl.select.value = lightOpt;
+
+      const scVal = Math.max(0, Math.round(ov.stripCount ?? sh?.stripCount ?? 0));
+      const scStr = String(scVal);
+      if (![...stripCountCtrl.select.options].some((o) => o.value === scStr)) {
+        stripCountCtrl.select.append(h('option', { value: scStr }, `${scVal} strips`));
+      }
+      stripCountCtrl.select.value = scStr;
+
+      const rawWf = ov.windowFraction ?? sh?.windowFraction ?? (scVal > 0 ? 0.5 : 0);
+      const wfVal = Number.isFinite(rawWf) ? Math.min(0.7, Math.max(0, rawWf)) : 0;
+      winFracInput.value = String(Math.round(wfVal * 100) / 100);
+      windowDeckCtrl.select.value = ov.windowDeck ?? sh?.windowDeck ?? 'walkable';
+      endcapShapeCtrl.select.value = ov.endcapShape ?? sh?.endcapShape ?? 'flat';
+      endcapFeaturesCtrl.select.value = ov.endcapFeatures ?? sh?.endcapFeatures ?? 'none';
+      macroLayoutCtrl.select.value = ov.macroLayout ?? sh?.macroLayout ?? 'standard';
+      cycleModeCtrl.select.value = ov.cycleMode ?? state.ring.cycleMode ?? 'raman-ramp';
+      updateShellRowVisibility();
     };
 
     const stepPreset = (delta: -1 | 1) => {
@@ -504,6 +727,7 @@ const panel: Panel = {
     nextBtn.addEventListener('click', () => stepPreset(1));
 
     let returnTourFocusEl: HTMLElement | null = null;
+    let returnShellFocusEl: HTMLElement | null = null;
     const canFocus = (node: HTMLElement | null): node is HTMLElement =>
       Boolean(node?.isConnected && typeof node.focus === 'function' && !el.hidden);
 
@@ -534,6 +758,116 @@ const panel: Panel = {
       e.preventDefault();
       e.stopPropagation();
       setTourOpen(false);
+    });
+
+    const setShellOpen = (next: boolean) => {
+      if (destroyed) return;
+      const active = doc.activeElement as HTMLElement | null;
+      const hadFocusInside = Boolean(active && shellBox.contains(active));
+      if (next && !shellOpen) {
+        returnShellFocusEl =
+          active && typeof active.focus === 'function' && active !== doc.body ? active : shellBtn;
+        releaseControlsForOverlay(api, doc);
+        if (!header.isExpanded()) header.setExpanded(true);
+        syncShellFromState();
+      }
+      shellOpen = next;
+      shellBtn.setAttribute('aria-expanded', shellOpen ? 'true' : 'false');
+      shellBox.hidden = !shellOpen;
+      if (!next && hadFocusInside) {
+        const target = canFocus(returnShellFocusEl) ? returnShellFocusEl : shellBtn;
+        returnShellFocusEl = null;
+        if (canFocus(target)) target.focus();
+      } else if (!next) {
+        returnShellFocusEl = null;
+      }
+    };
+    shellBtn.addEventListener('click', () => setShellOpen(!shellOpen));
+    shellBox.addEventListener('keydown', (e) => {
+      if (destroyed || !shellOpen || e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setShellOpen(false);
+    });
+    for (const ctrl of [
+      enclosureCtrl.select,
+      lightingCtrl.select,
+      stripCountCtrl.select,
+      winFracInput,
+      windowDeckCtrl.select,
+      endcapShapeCtrl.select,
+      endcapFeaturesCtrl.select,
+      macroLayoutCtrl.select,
+      cycleModeCtrl.select,
+    ]) {
+      ctrl.addEventListener('change', () => {
+        if (!destroyed) updateShellRowVisibility();
+      });
+    }
+    winFracInput.addEventListener('input', () => {
+      if (!destroyed) updateShellRowVisibility();
+    });
+
+    shellApplyBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      const enc = enclosureCtrl.select.value as EnclosureKind;
+      const lVal = lightingCtrl.select.value;
+      const sc = Math.max(0, Math.round(Number(stripCountCtrl.select.value) || 0));
+      const rawWf = Number(winFracInput.value);
+      const wf = Number.isFinite(rawWf)
+        ? Math.min(0.7, Math.max(0, Math.round(rawWf * 100) / 100))
+        : 0;
+      const wd = windowDeckCtrl.select.value as WindowDeckMode;
+      const ec = endcapShapeCtrl.select.value as EndcapShape;
+      const ef = endcapFeaturesCtrl.select.value as EndcapFeatures;
+      const ml = macroLayoutCtrl.select.value as MacroLayoutKind;
+      const cm = cycleModeCtrl.select.value as LinearStripCycleMode;
+
+      const overrides: RingOverrides = {
+        ringClass: state.ring.ringClass,
+        enclosure: enc,
+        stripCount: sc,
+        macroLayout: ml,
+      };
+      if (lVal === 'squares' || lVal === 'orbital') {
+        overrides.light = lVal;
+      } else {
+        overrides.light = 'artificial';
+        overrides.artificialKind = lVal as ArtificialLightKind;
+        if (lVal === 'linear-strips') {
+          overrides.cycleMode = cm;
+        }
+      }
+      if (sc > 0) {
+        overrides.windowFraction = wf;
+        overrides.windowDeck = wd;
+      }
+      if (enc === 'enclosed') {
+        overrides.endcapShape = ec;
+        overrides.endcapFeatures = ef;
+      }
+      go(
+        api,
+        {
+          ring: state.ring.name,
+          overrides,
+          flags: state.address.flags,
+        },
+        win,
+      );
+    });
+
+    shellResetBtn.addEventListener('click', () => {
+      if (destroyed) return;
+      go(
+        api,
+        {
+          ring: state.ring.name,
+          overrides: { ringClass: state.ring.ringClass },
+          flags: state.address.flags,
+        },
+        win,
+      );
     });
 
     const syncOrrery = () => {
@@ -628,6 +962,11 @@ const panel: Panel = {
           setText(facts.day, formatDuration(r.dayLengthS));
           setText(facts.gravity, formatGravity(r.gravityG));
         }
+        if (changed.size === 0 || changed.has('ring') || (changed.has('address') && !shellOpen)) {
+          syncShellFromState();
+        }
+        shellBtn.setAttribute('aria-expanded', shellOpen ? 'true' : 'false');
+        shellBox.hidden = !shellOpen;
         if (
           changed.size === 0 ||
           changed.has('ring') ||
@@ -642,6 +981,7 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         returnTourFocusEl = null;
+        returnShellFocusEl = null;
         if (styleAcquired) {
           styleAcquired = false;
           releaseStyle(doc);

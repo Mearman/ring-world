@@ -3,7 +3,13 @@
 // `?flags=audio-ambience`. Starts strictly on the first user gesture (docs/design/31-onboarding.md)
 // and leaves default page audio unchanged when the flag is absent.
 import type { AmbienceAudioHandle } from '@arcward/audio';
-import { deltaPosS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  deltaPosS,
+  isEnclosedShell,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
 import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
@@ -21,17 +27,28 @@ function clamp01(x: number): number {
 }
 
 /**
- * Matches `ringAirThicknessM` in `packages/render/src/sky/geometry.ts` (not re-exported from
- * `@arcward/render`'s public root): scales as `1 / g`, capped to `95%` of `rimWallHeightM`, and
- * returns `0` for vacuum atmospheres (`density <= 0`).
+ * Matches `ringAirThicknessM` in `packages/render/src/sky/geometry.ts`: returns `radiusM`
+ * for enclosed cylinders, or scales as `1 / g` capped to `95%` of `rimWallHeightM` on open
+ * rings, and returns `0` for vacuum atmospheres (`density <= 0`).
  */
 export function computeSlabThicknessM(
-  spec: Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> | undefined,
+  spec:
+    | (Pick<RingSpec, 'atmosphere' | 'gravityG' | 'rimWallHeightM'> &
+        Partial<Pick<RingSpec, 'radiusM' | 'shell'>>)
+    | undefined,
   airThickness1GM: number,
 ): number {
   const baseAir = Number.isFinite(airThickness1GM) && airThickness1GM > 0 ? airThickness1GM : 0;
   if (!spec) return baseAir;
   if (!Number.isFinite(spec.atmosphere.density) || !(spec.atmosphere.density > 0)) return 0;
+  if (
+    isEnclosedShell(spec) &&
+    typeof spec.radiusM === 'number' &&
+    Number.isFinite(spec.radiusM) &&
+    spec.radiusM > 0
+  ) {
+    return spec.radiusM;
+  }
   const g = Number.isFinite(spec.gravityG) ? Math.max(0.1, spec.gravityG) : 1;
   const ideal = baseAir / g;
   const rimCap = Number.isFinite(spec.rimWallHeightM)

@@ -1,12 +1,16 @@
 import type {
+  ArtificialLightKind,
   AtlasEntry,
   AtlasSnapshot,
   CraftTelemetry,
   CraftTier,
+  LightKind,
+  LinearStripCycleMode,
   ObsRecord,
   Quality,
   RingClass,
   RingPos,
+  RingShell,
   SurveyResult,
   ViewState,
   WorldAddress,
@@ -47,6 +51,14 @@ export interface UiRing {
   totalSectors?: number;
   /** Scheme-resolved dramatic lighting moments (dawn, dusk, eclipse / archlight / nightfall, #176). */
   spectacles?: readonly UiSpectacle[];
+  /** Parametric hull & strip configuration when available. */
+  shell?: RingShell;
+  /** Active lighting scheme kind (`squares`, `orbital`, `artificial`). */
+  lightKind?: LightKind;
+  /** Active Scheme C artificial lighting kind when `lightKind === 'artificial'`. */
+  artificialKind?: ArtificialLightKind;
+  /** Active Scheme C linear-strips cycle mode (`raman-ramp`, `diurnal`, `steady`). */
+  cycleMode?: LinearStripCycleMode;
 }
 
 /** What the overlay shows. `app-shell` sends changes with `UiHandle.update`. */

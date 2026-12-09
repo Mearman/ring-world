@@ -3,7 +3,18 @@
 // If the link gave `alt=` and the air at that height is clear (above ground and water,
 // and free of obstacles), the player arrives there in flight. Otherwise it finds ground
 // near `target` that is not under water and not on a slope too steep to stand on.
-import { type Ground, normalisePos, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  type Ground,
+  hasWindowStrips,
+  normalisePos,
+  type RingPos,
+  type RingShell,
+  stripInfoAt,
+  TILE_BASE_M,
+  type Water,
+} from '@arcward/core';
 import type { ViewMode } from '../core/types.ts';
 import { isSurfaceWater } from '../water/state.ts';
 import {
@@ -24,6 +35,21 @@ const SLOPE_SAMPLE_M = 0.5;
 const MAX_FINITE_SEARCH_RADIUS_M = 1e9;
 const SEARCH_RADII_M = [1, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512] as const;
 
+function isBlockedByWalledWindow(
+  pos: RingPos,
+  circumferenceM: number | undefined,
+  shell: RingShell | undefined,
+  capsuleRadiusM: number,
+): boolean {
+  if (!shell || !hasWindowStrips(shell) || shell.windowDeck !== 'walled') return false;
+  if (circumferenceM === undefined || !(circumferenceM > 0)) return false;
+  const sNorm = floorMod(absS(pos), circumferenceM) / circumferenceM;
+  const info = stripInfoAt(sNorm, shell);
+  const R = circumferenceM / (2 * Math.PI);
+  const marginRad = Math.min(info.stripHalfLandRad * 0.25, capsuleRadiusM / Math.max(100, R));
+  return info.signedLandRad < marginRad;
+}
+
 export interface SafePlacementOptions {
   /** Requested height above datum from URL `alt=`, metres. */
   altM?: number;
@@ -31,6 +57,8 @@ export interface SafePlacementOptions {
   circumferenceM?: number;
   /** Ring width in metres; when set, search stays inside `[-widthM/2, widthM/2]`. */
   widthM?: number;
+  /** Ring shell contract (for enclosure ceiling clamp and `windowDeck: 'walled'` spawn rules). */
+  shell?: RingShell;
   /** Water surface height in metres (default 0). Spots with `h <= waterLevelM` are submerged. */
   waterLevelM?: number;
   /** Optional local surface water service so inland lakes and rivers above sea level reject landing. */
@@ -140,6 +168,7 @@ function evaluateGroundCandidate(
   radiusM: number,
   heightM: number,
   circumferenceM?: number,
+  shell?: RingShell,
 ): CandidateEval {
   const h = safeHeightAt(ground, cand.ts0, cand.s, cand.u);
   const dhds =
@@ -152,7 +181,13 @@ function evaluateGroundCandidate(
     (2 * SLOPE_SAMPLE_M);
   const grad = Math.hypot(dhds, dhdu);
 
-  if (!Number.isFinite(h) || !Number.isFinite(grad) || h <= waterLevelM || grad > maxGrad) {
+  if (
+    !Number.isFinite(h) ||
+    !Number.isFinite(grad) ||
+    h <= waterLevelM ||
+    grad > maxGrad ||
+    isBlockedByWalledWindow(cand, circumferenceM, shell, radiusM)
+  ) {
     return { safe: false, pos: { ts0: cand.ts0, s: cand.s, u: cand.u, h }, grad, heightM: h };
   }
 
@@ -177,7 +212,8 @@ function evaluateGroundCandidate(
       !isFiniteRingPos(hit.pos) ||
       !Number.isFinite(nh) ||
       nh < minNormalH ||
-      hit.pos.h <= waterLevelM
+      hit.pos.h <= waterLevelM ||
+      isBlockedByWalledWindow(hit.pos, circumferenceM, shell, radiusM)
     ) {
       return {
         safe: false,
@@ -258,6 +294,14 @@ export function resolvePlacement(
       : Infinity;
 
   const rawTarget = target && typeof target === 'object' ? target : { ts0: 0, s: 0, u: 0, h: 0 };
+  const maxEnclosedAltM =
+    safeOpts.shell?.enclosure === 'enclosed' &&
+    circumferenceM !== undefined &&
+    Number.isFinite(circumferenceM) &&
+    circumferenceM > 0
+      ? Math.max(10, (circumferenceM / (2 * Math.PI)) * 0.94)
+      : undefined;
+
   const safeTarget: RingPos = {
     ts0: Number.isFinite(rawTarget.ts0) ? rawTarget.ts0 : 0,
     s: Number.isFinite(rawTarget.s) ? rawTarget.s : 0,
@@ -272,10 +316,11 @@ export function resolvePlacement(
     typeof ground.heightAt !== 'function' ||
     typeof ground.sweepCapsule !== 'function'
   ) {
-    const clearH =
+    const rawClearH =
       safeOpts.altM !== undefined && Number.isFinite(safeOpts.altM) && safeOpts.altM > baseWaterM
         ? safeOpts.altM
         : baseWaterM + FALLBACK_FLIGHT_CLEARANCE_M;
+    const clearH = maxEnclosedAltM !== undefined ? Math.min(rawClearH, maxEnclosedAltM) : rawClearH;
     return {
       pos: { ts0: base.ts0, s: base.s, u: base.u, h: clearH },
       mode: 'fly',
@@ -286,17 +331,19 @@ export function resolvePlacement(
   // 1. If `alt=` was provided and the air there is clear (above ground, above water, no collision),
   // keep the exact height and arrive in flight (21, PR 8).
   if (safeOpts.altM !== undefined && Number.isFinite(safeOpts.altM)) {
+    const effAltM =
+      maxEnclosedAltM !== undefined ? Math.min(safeOpts.altM, maxEnclosedAltM) : safeOpts.altM;
     const groundH = safeHeightAt(ground, base.ts0, base.s, base.u);
-    if (safeOpts.altM > groundH && safeOpts.altM > baseWaterM) {
-      const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: safeOpts.altM + 0.1 };
-      const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: safeOpts.altM };
+    if (effAltM > groundH && effAltM > baseWaterM) {
+      const probeFrom: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: effAltM + 0.1 };
+      const probeTo: RingPos = { ts0: base.ts0, s: base.s, u: base.u, h: effAltM };
       try {
         const probe = ground.sweepCapsule(probeFrom, probeTo, radiusM, heightM);
         if (!probe?.hitNormal) {
           return {
-            pos: { ts0: base.ts0, s: base.s, u: base.u, h: safeOpts.altM },
+            pos: { ts0: base.ts0, s: base.s, u: base.u, h: effAltM },
             mode: 'fly',
-            exact: true,
+            exact: effAltM === safeOpts.altM,
           };
         }
       } catch {
@@ -318,6 +365,7 @@ export function resolvePlacement(
     radiusM,
     heightM,
     circumferenceM,
+    opts.shell,
   );
   if (atTarget.safe) {
     return {
@@ -364,6 +412,7 @@ export function resolvePlacement(
         radiusM,
         heightM,
         circumferenceM,
+        opts.shell,
       );
       if (ev.safe && (best === null || ev.grad < best.grad)) {
         best = ev;
@@ -403,6 +452,9 @@ export function resolvePlacement(
       : stepH;
     if (!Number.isFinite(candidateH)) break;
     clearH = candidateH;
+  }
+  if (maxEnclosedAltM !== undefined && Number.isFinite(clearH)) {
+    clearH = Math.min(clearH, maxEnclosedAltM);
   }
   return {
     pos: {
