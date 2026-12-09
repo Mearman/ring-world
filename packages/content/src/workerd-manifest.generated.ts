@@ -42,6 +42,7 @@ import ringClassOneill from './ring-classes/oneill.json' with { type: 'json' };
 import ringClassOrbital from './ring-classes/orbital.json' with { type: 'json' };
 import ringClassRama from './ring-classes/rama.json' with { type: 'json' };
 import ringClassSmall from './ring-classes/small.json' with { type: 'json' };
+import ringClassTopopolis from './ring-classes/topopolis.json' with { type: 'json' };
 import ringClassTuned from './ring-classes/tuned.json' with { type: 'json' };
 import starClassBinary from './star-classes/binary.json' with { type: 'json' };
 import starClassOrange from './star-classes/orange.json' with { type: 'json' };
@@ -66,6 +67,7 @@ export const WORKERD_CONTENT_MODULES: ContentModules = {
     './ring-classes/orbital.json': ringClassOrbital,
     './ring-classes/rama.json': ringClassRama,
     './ring-classes/small.json': ringClassSmall,
+    './ring-classes/topopolis.json': ringClassTopopolis,
     './ring-classes/tuned.json': ringClassTuned,
   },
   starClasses: {

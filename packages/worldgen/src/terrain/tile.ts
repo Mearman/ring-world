@@ -92,7 +92,8 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
 
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
-  const needColSNorm = (coarseOnly && !useWasm) || ctx.hasWindowStrips || ctx.isAnnularSea;
+  const needColSNorm =
+    (coarseOnly && !useWasm) || ctx.hasWindowStrips || ctx.isAnnularSea || ctx.isTopopolisRivers;
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
     const offsetM = (col - 1) * step;
     const carry = Math.floor(offsetM / TILE_BASE_M);

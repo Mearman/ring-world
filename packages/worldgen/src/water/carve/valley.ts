@@ -15,10 +15,15 @@
 //
 // Two ways in, with identical results: a single place (`carvePoint`, with a cache of the
 // last 64 m block) and a region (`gatherRegion` + `carveInSet`) for tiles.
-import { floorMod, stripInfoAt, WATER_KIND_IDS } from '@arcward/core';
-import { lerp, smoothstep } from '@arcward/detmath';
+import { floorMod, stripInfoAt, TILE_BASE_M, WATER_KIND_IDS } from '@arcward/core';
+import { clamp, dhypot, lerp, smoothstep } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
+import {
+  TOPOPOLIS_FLOODPLAIN_W,
+  type TopopolisRiverInfo,
+  topopolisRiverInfoInto,
+} from '../../terrain/layers.ts';
 import { createFineCarveGrid, type FineCarveGrid, gatherFineCarves } from '../fine/carve.ts';
 import { interiorRimU, needsFineLattice } from '../fine/sublattice.ts';
 import {
@@ -585,6 +590,15 @@ function lakeAt(p: ProvinceCarve, rs: number, ru: number): boolean {
   return true;
 }
 
+const topopolisCarveScratch: TopopolisRiverInfo = {
+  riverIndex: 0,
+  flowDirU: 1,
+  centerS: 0,
+  distS: 1,
+  signedDistS: 0,
+  slopeSPerU: 0,
+};
+
 /**
  * The carved ground at absolute `sAbs` (= ts0 * 64 + s), `u`, given the uncarved `base`
  * height, using a set gathered for a region containing the place. Fills `info` if given
@@ -929,8 +943,28 @@ export function carveInSet(
       return out;
     }
     if (out < ctx.waterLevelM) {
-      info.kind = WATER_KIND_IDS.sea;
-      info.surfaceM = ctx.waterLevelM;
+      if (ctx.isTopopolisRivers) {
+        const circM = TILE_BASE_M / ctx.invTilesAround0;
+        const sNorm = floorMod((sAbs / TILE_BASE_M) * ctx.invTilesAround0, 1);
+        const uNorm = clamp(u * ctx.invHalfWidthM, -1, 1);
+        const rInfo = topopolisRiverInfoInto(ctx, sNorm, uNorm, topopolisCarveScratch);
+        if (rInfo.distS <= TOPOPOLIS_FLOODPLAIN_W) {
+          info.kind = WATER_KIND_IDS.river;
+          info.surfaceM = ctx.waterLevelM;
+          const dsdu = rInfo.slopeSPerU * circM * ctx.invHalfWidthM;
+          const fu = rInfo.flowDirU;
+          const fs = fu * dsdu;
+          const len = dhypot(fs, fu);
+          info.flowS = len > 0 ? fs / len : 0;
+          info.flowU = len > 0 ? fu / len : fu;
+        } else {
+          info.kind = WATER_KIND_IDS.sea;
+          info.surfaceM = ctx.waterLevelM;
+        }
+      } else {
+        info.kind = WATER_KIND_IDS.sea;
+        info.surfaceM = ctx.waterLevelM;
+      }
     }
   }
   return out;

@@ -273,13 +273,13 @@ describe('corrections (07)', () => {
   });
 });
 
-describe('parametric cylinders (oneill, colony-closed, rama)', () => {
+describe('parametric cylinders (oneill, colony-closed, rama, topopolis)', () => {
   it('leaves spec.shell omitted on default open rings', () => {
     const { spec } = ringSpecFromName('amber-hollow');
     expect(spec.shell).toBeUndefined();
   });
 
-  it('builds valid presets for oneill, colony-closed, and rama with expected shells and quanta', () => {
+  it('builds valid presets for oneill, colony-closed, rama, and topopolis with expected shells and quanta', () => {
     const cases = [
       {
         id: 'oneill',
@@ -314,6 +314,17 @@ describe('parametric cylinders (oneill, colony-closed, rama)', () => {
         windowFraction: 0,
         macroLayout: 'annular-sea',
       },
+      {
+        id: 'topopolis',
+        c: 557056,
+        artKind: 'axial-rod',
+        enclosure: 'enclosed',
+        endcapShape: 'flat',
+        endcapFeatures: 'mountain-barrier',
+        stripCount: 0,
+        windowFraction: 0,
+        macroLayout: 'topopolis-rivers',
+      },
     ] as const;
 
     for (const row of cases) {
@@ -337,7 +348,11 @@ describe('parametric cylinders (oneill, colony-closed, rama)', () => {
         reliefScale: spec.shell?.reliefScale,
       });
       expect(spec.shell?.reliefScale).toBeGreaterThan(0);
-      expect(spec.shell?.reliefScale).toBeLessThan(1);
+      if (row.id === 'topopolis') {
+        expect(spec.shell?.reliefScale).toBe(1);
+      } else {
+        expect(spec.shell?.reliefScale).toBeLessThan(1);
+      }
     }
   });
 

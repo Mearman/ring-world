@@ -74,7 +74,7 @@ export interface RingClassData {
   windowFraction?: number;
   /** Window strip traversal mode (`'walkable'` or `'walled'`). */
   windowDeck?: WindowDeckMode;
-  /** Macro axial terrain layout (`'standard'` or `'annular-sea'`). */
+  /** Macro axial terrain layout (`'standard'`, `'annular-sea'`, or `'topopolis-rivers'`). */
   macroLayout?: MacroLayoutKind;
   /** Default diurnal profile for `'linear-strips'` lighting. */
   cycleMode?: LinearStripCycleMode;

@@ -24,9 +24,9 @@ const ALL_ARTIFICIAL_KINDS = new Set([
 ]);
 const ENCLOSURES = new Set(['open-rim', 'enclosed']);
 const ENDCAP_SHAPES = new Set(['flat', 'hemisphere', 'bowl']);
-const ENDCAP_FEATURES = new Set(['none', 'docking-hub', 'rama-poles']);
+const ENDCAP_FEATURES = new Set(['none', 'docking-hub', 'rama-poles', 'mountain-barrier']);
 const WINDOW_DECKS = new Set(['walkable', 'walled']);
-const MACRO_LAYOUTS = new Set(['standard', 'annular-sea']);
+const MACRO_LAYOUTS = new Set(['standard', 'annular-sea', 'topopolis-rivers']);
 /** Relative slack for values recomputed from a rounded circumference. */
 const SLACK = 1e-12;
 

@@ -68,7 +68,7 @@
     },
     "endcapFeatures": {
       "description": "Macro structures mounted on enclosed cylinder endcaps.",
-      "enum": ["none", "docking-hub", "rama-poles"]
+      "enum": ["none", "docking-hub", "rama-poles", "mountain-barrier"]
     },
     "stripCount": {
       "description": "Number of alternating land + window strip pairs (0 = solid 360-degree wall).",
@@ -88,7 +88,7 @@
     },
     "macroLayout": {
       "description": "Macro axial terrain layout.",
-      "enum": ["standard", "annular-sea"]
+      "enum": ["standard", "annular-sea", "topopolis-rivers"]
     },
     "cycleMode": {
       "description": "Diurnal cycle mode for linear-strips lighting.",

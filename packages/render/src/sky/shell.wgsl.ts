@@ -143,7 +143,7 @@ fn skyCylIntersectEndcap(
   return vec4<f32>(tHit, dt, 1.0, qyCap);
 }
 
-// Shades an enclosed cylinder endcap (docking-hub for O'Neill/Side 3, rama-poles for Rama, or clean dome).
+// Shades an enclosed cylinder endcap (docking-hub for O'Neill/Side 3, rama-poles for Rama, mountain-barrier for Topopolis segments, or clean dome).
 fn skyCylShadeEndcap(
   qx: f32,
   qyCap: f32,
@@ -185,7 +185,38 @@ fn skyCylShadeEndcap(
   baseCol *= 0.88 + 0.12 * spokes;
   var emissive = vec3<f32>(0.0);
 
-  if (capFeatureKind > 1.5) {
+  if (capFeatureKind > 2.5) {
+    // Topopolis (Heaven's River): mountain-disguised segment barrier walls, 4 river lock portals, and fusion-shaft iris bulkhead.
+    let bulkheadBase = mix(
+      vec3<f32>(0.22, 0.27, 0.34),
+      vec3<f32>(0.34, 0.40, 0.48),
+      rings * 0.55 + terraceStep * 0.45,
+    );
+    let radialSeam = 0.92 + 0.08 * cos(phi * 12.0);
+    baseCol = bulkheadBase * radialSeam;
+
+    let barrierZone = smoothstep(0.84, 0.99, rq);
+    let ridgeNoise =
+      0.5 + 0.35 * cos(phi * 16.0 + rq * 18.0) + 0.15 * sin(phi * 36.0 - rq * 24.0);
+    let mountainRock = mix(
+      vec3<f32>(0.16, 0.21, 0.15),
+      vec3<f32>(0.34, 0.36, 0.35),
+      ridgeNoise,
+    );
+    let snowCap = smoothstep(0.88, 0.95, rq) * smoothstep(0.45, 0.85, ridgeNoise);
+    let barrierCol = mix(mountainRock, vec3<f32>(0.78, 0.82, 0.86), snowCap * 0.72);
+    let lockPortal = pow(max(1e-4, cos(phi * 4.0)), 24.0) * smoothstep(0.92, 0.99, rq);
+    baseCol = mix(baseCol, barrierCol, barrierZone);
+    baseCol = mix(baseCol, vec3<f32>(0.02, 0.03, 0.045), lockPortal * 0.9);
+
+    let fusionCollar = smoothstep(0.14, 0.08, rq) * (1.0 - smoothstep(0.045, 0.03, rq));
+    let coreAperture = 1.0 - smoothstep(0.03, 0.055, rq);
+    baseCol = mix(baseCol, vec3<f32>(0.44, 0.48, 0.55), fusionCollar);
+    baseCol = mix(baseCol, vec3<f32>(0.92, 0.86, 0.76), coreAperture);
+    emissive += vec3<f32>(1.15, 0.96, 0.72) * coreAperture;
+    let beaconRing = exp(-abs(rq - 0.072) * 85.0);
+    emissive += vec3<f32>(0.45, 0.85, 1.0) * (beaconRing * 0.8);
+  } else if (capFeatureKind > 1.5) {
     // Rama North (+u): central docking hub + 3 radial stairways; South (-u): Big Horn + 6 Little Horns.
     let hullMetal = mix(vec3<f32>(0.16, 0.19, 0.24), vec3<f32>(0.25, 0.29, 0.35), rings * 0.65 + terraceStep * 0.35);
     baseCol = hullMetal;

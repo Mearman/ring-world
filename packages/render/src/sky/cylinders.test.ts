@@ -24,7 +24,7 @@ import {
 import { createSkyPass, SKY_SHADER_WGSL } from './pass.ts';
 
 function cylinderSpec(
-  id: 'oneill' | 'colony-closed' | 'rama',
+  id: 'oneill' | 'colony-closed' | 'rama' | 'topopolis',
   extra: Record<string, unknown> = {},
 ): RingSpec {
   const preset = presets[id];
@@ -191,7 +191,7 @@ function makePassTestHarness(deferPipelines = false) {
 
 describe('parametric cylinder rendering helpers, shaders, and passes', () => {
   it('computes enclosed ringAirThicknessM === radiusM while leaving open rings unchanged', () => {
-    for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
+    for (const id of ['oneill', 'colony-closed', 'rama', 'topopolis'] as const) {
       const spec = cylinderSpec(id);
       expect(ringAirThicknessM(spec)).toBeCloseTo(spec.radiusM, 6);
     }
@@ -206,7 +206,7 @@ describe('parametric cylinder rendering helpers, shaders, and passes', () => {
   });
 
   it('keeps hifiAtmosParams physically scaled on compact enclosed cylinders', () => {
-    for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
+    for (const id of ['oneill', 'colony-closed', 'rama', 'topopolis'] as const) {
       const spec = cylinderSpec(id);
       const params = hifiAtmosParams(spec);
       expect(params.airThicknessM).toBeCloseTo(spec.radiusM, 6);
@@ -252,13 +252,23 @@ describe('parametric cylinder rendering helpers, shaders, and passes', () => {
     expect(out[5]).toBeGreaterThan(0); // capFeatureKind for rama-poles
     expect(out[6]).toBeGreaterThan(0); // macroLayoutKind for annular-sea
 
+    const topopolis = cylinderSpec('topopolis');
+    writeSkyShellUniforms(topopolis, out, 0);
+    expect(out[0]).toBe(0); // stripCount
+    expect(out[1]).toBe(0); // windowFraction
+    expect(out[3]).toBe(1); // isEnclosed
+    expect(out[4]).toBe(0); // capDepthOverR for flat endcaps
+    expect(out[5]).toBe(3); // capFeatureKind for mountain-barrier
+    expect(out[6]).toBe(2); // macroLayoutKind for topopolis-rivers
+    expect(out[7]).toBe(0); // windowDeckWalled
+
     const great = openRingSpec('great');
     writeSkyShellUniforms(great, out, 0);
     expect(Array.from(out)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
   });
 
   it('bounds CDLOD tile levels and selects antipodal overhead tiles on compact cylinders', () => {
-    for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
+    for (const id of ['oneill', 'colony-closed', 'rama', 'topopolis'] as const) {
       const spec = cylinderSpec(id);
       const C = spec.circumferenceM;
       const maxLevel = maxTileLevelFor(C);
@@ -330,7 +340,7 @@ describe('parametric cylinder rendering helpers, shaders, and passes', () => {
     expect(maxAbsDeltaS).toBeGreaterThan(C * 0.25);
   });
 
-  it('scales compact cylinder cloud layers inside the radius while leaving open rings untouched', () => {
+  it('scales compact cylinder cloud layers inside the radius while leaving large enclosed habitats and open rings untouched', () => {
     for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
       const spec = cylinderSpec(id);
       const scaled = effectiveCloudLayerForRing(STAND_IN_LAYER, spec);
@@ -338,6 +348,10 @@ describe('parametric cylinder rendering helpers, shaders, and passes', () => {
       expect(scaled.baseM).toBeGreaterThan(0);
       expect(scaled.baseM).toBeLessThan(scaled.topM);
     }
+
+    const topopolisLayer = effectiveCloudLayerForRing(STAND_IN_LAYER, cylinderSpec('topopolis'));
+    expect(topopolisLayer.baseM).toBe(STAND_IN_LAYER.baseM);
+    expect(topopolisLayer.topM).toBe(STAND_IN_LAYER.topM);
 
     const great = openRingSpec('great');
     const openLayer = effectiveCloudLayerForRing(STAND_IN_LAYER, great);
@@ -366,7 +380,7 @@ describe('parametric cylinder rendering helpers, shaders, and passes', () => {
   it('uploads strictly finite uniforms from SkyPass and HifiSkyPass across all cylinder presets', async () => {
     const expectedShell = new Float32Array(8);
 
-    for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
+    for (const id of ['oneill', 'colony-closed', 'rama', 'topopolis'] as const) {
       const spec = cylinderSpec(id);
       writeSkyShellUniforms(spec, expectedShell, 0);
 

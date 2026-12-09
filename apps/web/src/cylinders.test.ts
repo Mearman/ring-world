@@ -14,6 +14,7 @@ describe('apps/web cylinder address, hot-swap clamp, and audio atmosphere integr
       { ringClass: 'oneill', windowDeck: 'walled' as const },
       { ringClass: 'colony-closed', windowDeck: undefined },
       { ringClass: 'rama', windowDeck: undefined },
+      { ringClass: 'topopolis', windowDeck: undefined },
     ]) {
       const preset = presets[cfg.ringClass];
       expect(preset).toBeDefined();
@@ -74,10 +75,25 @@ describe('apps/web cylinder address, hot-swap clamp, and audio atmosphere integr
       expect(res.altM).toBeLessThanOrEqual(cyl.radiusM * 0.92 + 1e-6);
       expect(res.altM).toBeGreaterThan(20);
     }
+
+    const { spec: topo } = buildRing('sky-bridge', { ringClass: 'topopolis' });
+    const topoRes = computeHotSwapTransform({
+      oldSpec: great,
+      newSpec: topo,
+      pos: { ts0: 10, s: 0, u: 0, h: 120_000 },
+      look: [0.3, -0.2],
+      lastTimeS: 100,
+      mode: 'fly',
+      oldGroundH: 0,
+      newGroundH: 20,
+    });
+    expect(topoRes.altM).toBeDefined();
+    expect(topoRes.altM).toBeLessThanOrEqual(topo.radiusM * 0.92 + 1e-6);
+    expect(topoRes.altM).toBeGreaterThan(20);
   });
 
   it('treats enclosed cylinder air as pressurized full-radius volume in audio-ambience and transit audio', () => {
-    for (const id of ['oneill', 'rama'] as const) {
+    for (const id of ['oneill', 'rama', 'topopolis'] as const) {
       const { spec } = buildRing('air-check', { ringClass: id });
       expect(spec.rimWallHeightM).toBe(0);
       expect(computeSlabThicknessM(spec, 30_000)).toBeCloseTo(spec.radiusM, 6);

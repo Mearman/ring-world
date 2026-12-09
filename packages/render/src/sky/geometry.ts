@@ -308,8 +308,8 @@ export function writeSkyCameraUniforms(
  * Writes the 8 cylinder shell uniform floats (`cylShell0`, `cylShell1`) into `out` at `offset`:
  * - `[0..3]` `cylShell0`: `stripCount`, `windowFraction`, `stripPhaseRad`, `isEnclosed` (0 or 1)
  * - `[4..7]` `cylShell1`: `capDepthOverR` (`0` flat, `0.35` bowl, `1.0` hemisphere),
- *   `capFeatureKind` (`0` none, `1` docking-hub, `2` rama-poles),
- *   `macroLayoutKind` (`0` standard, `1` annular-sea),
+ *   `capFeatureKind` (`0` none, `1` docking-hub, `2` rama-poles, `3` mountain-barrier),
+ *   `macroLayoutKind` (`0` standard, `1` annular-sea, `2` topopolis-rivers),
  *   `windowDeckWalled` (`1` walled, `0` walkable)
  */
 export function writeSkyShellUniforms(
@@ -337,8 +337,11 @@ export function writeSkyShellUniforms(
       ? 1
       : shell.endcapFeatures === 'rama-poles'
         ? 2
-        : 0;
-  out[offset + 6] = shell.macroLayout === 'annular-sea' ? 1 : 0;
+        : shell.endcapFeatures === 'mountain-barrier'
+          ? 3
+          : 0;
+  out[offset + 6] =
+    shell.macroLayout === 'annular-sea' ? 1 : shell.macroLayout === 'topopolis-rivers' ? 2 : 0;
   out[offset + 7] = shell.windowDeck === 'walled' ? 1 : 0;
 }
 

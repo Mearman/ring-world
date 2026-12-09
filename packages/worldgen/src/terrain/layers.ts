@@ -8,8 +8,9 @@ import {
   TILE_BASE_M,
   TILE_LEVELS,
 } from '@arcward/core';
-import { clamp, dhypot, dsin, lerp, smoothstep } from '@arcward/detmath';
+import { clamp, dcos, dhypot, dsin, lerp, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
+import { hash2, toUnit } from '@arcward/rng';
 import {
   BUILDER_HEIGHT_SCALE_M,
   createProvinceBlend,
@@ -240,6 +241,138 @@ function evalAnnularSeaMacroHeight(
   return macro - 16 * isTrenchPoint(ctx, sNorm, uNorm);
 }
 
+/** Four longitudinal alternating-flow rivers spaced evenly around the topopolis circumference. */
+export const TOPOPOLIS_RIVER_COUNT = 4;
+/** Half-width of each topopolis river's main submerged channel in normalised circumference units. */
+export const TOPOPOLIS_RIVER_HALF_W = 0.008;
+/** Half-width of each river's floodplain corridor (water classification & noise suppression). */
+export const TOPOPOLIS_FLOODPLAIN_W = 0.022;
+/** Half-width from river centerline to the dry inter-river upland plateau. */
+export const TOPOPOLIS_UPLAND_W = 0.058;
+/** Normalised |uNorm| threshold where mountain-disguised segment barrier walls begin rising. */
+export const TOPOPOLIS_BARRIER_START_U = 0.945;
+
+export interface TopopolisRiverInfo {
+  riverIndex: number;
+  flowDirU: number;
+  centerS: number;
+  distS: number;
+  signedDistS: number;
+  slopeSPerU: number;
+}
+
+const TAU = 2 * Math.PI;
+const TOPO_SEED_SALT = 0x544f_504f;
+const TOPO_FREQ_1 = 3 * TAU;
+const TOPO_FREQ_2 = 7 * TAU;
+
+/** Deterministic nearest meandering river metadata at `(sNorm, uNorm)` on a topopolis-rivers habitat. */
+export function topopolisRiverInfoInto(
+  ctx: RingContext,
+  sNorm: number,
+  uNorm: number,
+  out: TopopolisRiverInfo,
+): TopopolisRiverInfo {
+  const sWrap = floorMod(sNorm, 1);
+  const uClamp = clamp(uNorm, -1, 1);
+  let bestK = 0;
+  let bestAbs = 1;
+  let bestSigned = 0;
+  let bestCenter = 0;
+  let bestSlope = 0;
+  for (let k = 0; k < TOPOPOLIS_RIVER_COUNT; k++) {
+    const ph0 = toUnit(hash2(ctx.builderSeed ^ TOPO_SEED_SALT, k, 1)) * TAU;
+    const ph1 = toUnit(hash2(ctx.builderSeed ^ TOPO_SEED_SALT, k, 2)) * TAU;
+    const a1 = uClamp * TOPO_FREQ_1 + ph0;
+    const a2 = uClamp * TOPO_FREQ_2 + ph1;
+    const center = floorMod(k / TOPOPOLIS_RIVER_COUNT + 0.016 * dsin(a1) + 0.006 * dsin(a2), 1);
+    let delta = sWrap - center;
+    if (delta >= 0.5) delta -= 1;
+    else if (delta < -0.5) delta += 1;
+    const dAbs = Math.abs(delta);
+    if (dAbs < bestAbs) {
+      bestAbs = dAbs;
+      bestSigned = delta;
+      bestK = k;
+      bestCenter = center;
+      bestSlope = 0.016 * TOPO_FREQ_1 * dcos(a1) + 0.006 * TOPO_FREQ_2 * dcos(a2);
+    }
+  }
+  out.riverIndex = bestK;
+  out.flowDirU = (bestK & 1) === 0 ? 1 : -1;
+  out.centerS = bestCenter;
+  out.distS = bestAbs;
+  out.signedDistS = bestSigned;
+  out.slopeSPerU = bestSlope;
+  return out;
+}
+
+/** Convenience allocating wrapper around `topopolisRiverInfoInto`. */
+export function topopolisRiverInfoAt(
+  ctx: RingContext,
+  sNorm: number,
+  uNorm: number,
+): TopopolisRiverInfo {
+  return topopolisRiverInfoInto(ctx, sNorm, uNorm, {
+    riverIndex: 0,
+    flowDirU: 1,
+    centerS: 0,
+    distS: 1,
+    signedDistS: 0,
+    slopeSPerU: 0,
+  });
+}
+
+const topopolisInfoScratch: TopopolisRiverInfo = {
+  riverIndex: 0,
+  flowDirU: 1,
+  centerS: 0,
+  distS: 1,
+  signedDistS: 0,
+  slopeSPerU: 0,
+};
+
+function topopolisChannelMaskInto(ctx: RingContext, sNorm: number, uNorm: number): number {
+  const info = topopolisRiverInfoInto(ctx, sNorm, uNorm, topopolisInfoScratch);
+  return 1 - smoothstep(TOPOPOLIS_RIVER_HALF_W * 0.75, TOPOPOLIS_FLOODPLAIN_W, info.distS);
+}
+
+/** Macro elevation for topopolis-rivers: 4 meandering rivers, dry uplands, and notched end barriers. */
+export function evalTopopolisRiversMacroHeight(
+  ctx: RingContext,
+  sNorm: number,
+  uNorm: number,
+  raw: number,
+): number {
+  const info = topopolisRiverInfoInto(ctx, sNorm, uNorm, topopolisInfoScratch);
+  const d = info.distS;
+
+  const bankT = smoothstep(TOPOPOLIS_RIVER_HALF_W * 0.55, TOPOPOLIS_RIVER_HALF_W * 1.15, d);
+  const floodT = smoothstep(TOPOPOLIS_RIVER_HALF_W * 1.15, TOPOPOLIS_FLOODPLAIN_W, d);
+  const uplandT = smoothstep(TOPOPOLIS_FLOODPLAIN_W, TOPOPOLIS_UPLAND_W, d);
+
+  const rawTerrain = clamp(raw, -0.5, 1.5);
+  const riverBed = -45;
+  const bankHeight = 14 + rawTerrain * 12;
+  const floodplainHeight = 56 + rawTerrain * 55;
+  const uplandHeight = 320 + rawTerrain * 240;
+
+  let macro = lerp(riverBed, bankHeight, bankT);
+  macro = lerp(macro, floodplainHeight, floodT);
+  macro = lerp(macro, uplandHeight, uplandT);
+
+  const uAbs = Math.abs(clamp(uNorm, -1, 1));
+  if (uAbs > TOPOPOLIS_BARRIER_START_U) {
+    const barrierRamp = smoothstep(TOPOPOLIS_BARRIER_START_U, 0.992, uAbs);
+    const notchPass =
+      1 - smoothstep(TOPOPOLIS_RIVER_HALF_W * 0.65, TOPOPOLIS_RIVER_HALF_W * 1.85, d);
+    const barrierRidge = 2100 + clamp(raw, 0, 1.4) * 520;
+    macro += barrierRamp * barrierRidge * (1 - notchPass);
+  }
+
+  return macro * ctx.reliefScale;
+}
+
 /** Coarse height (macro layout, rim/annular-sea, and window-strip sill taper) at normalised `(sNorm, uNorm)`. */
 export function evalCoarseHeightAt(
   ctx: RingContext,
@@ -266,8 +399,10 @@ export function evalCoarseHeightAt(
   }
   let h = ctx.isAnnularSea
     ? evalAnnularSeaMacroHeight(ctx, sWrap, uNorm, raw)
-    : (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M * ctx.reliefScale +
-      evalRimHeightFor(ctx, uAbs, raw) * ctx.reliefScale;
+    : ctx.isTopopolisRivers
+      ? evalTopopolisRiversMacroHeight(ctx, sWrap, uNorm, raw)
+      : (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M * ctx.reliefScale +
+        evalRimHeightFor(ctx, uAbs, raw) * ctx.reliefScale;
   if (ctx.hasWindowStrips) {
     const strip = stripInfoAt(sWrap, ctx.shell);
     h = WINDOW_DECK_HEIGHT_M + (h - WINDOW_DECK_HEIGHT_M) * strip.landBlend;
@@ -469,12 +604,16 @@ export function evalBaseHeightNormalisedTs(
 
   const baseMacro = ctx.isAnnularSea
     ? evalAnnularSeaMacroHeight(ctx, sNorm, uNorm, builderRaw)
-    : (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M * ctx.reliefScale +
-      evalRimHeightFor(ctx, uAbs, builderRaw) * ctx.reliefScale;
+    : ctx.isTopopolisRivers
+      ? evalTopopolisRiversMacroHeight(ctx, sNorm, uNorm, builderRaw)
+      : (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M * ctx.reliefScale +
+        evalRimHeightFor(ctx, uAbs, builderRaw) * ctx.reliefScale;
 
   sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
   const trenchMask = ctx.isAnnularSea ? isTrenchPoint(ctx, sNorm, uNorm) : 0;
-  const detailScale = ctx.reliefScale * (ctx.isAnnularSea ? 0.25 * (1 - trenchMask) : 1);
+  const channelMask = ctx.isTopopolisRivers ? topopolisChannelMaskInto(ctx, sNorm, uNorm) : 0;
+  const detailScale =
+    ctx.reliefScale * (ctx.isAnnularSea ? 0.25 * (1 - trenchMask) : 1) * (1 - 0.95 * channelMask);
   const amp = scratchBlend.heightAmplitudeM * detailScale;
   const ridgeW = scratchBlend.ridgeWeight;
 
@@ -664,6 +803,21 @@ export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Co
       const hM = evalCoarseHeightAt(ctx, sWrap, uM);
       const denom = (uP - uM) * ctx.halfWidthM;
       rimSlope = denom > 0 ? Math.abs(hP - hM) / denom : 0;
+    } else if (ctx.isTopopolisRivers) {
+      const du = 0.002;
+      const uP = Math.min(1, uIn + du);
+      const uM = Math.max(-1, uIn - du);
+      const hUP = evalCoarseHeightAt(ctx, sWrap, uP);
+      const hUM = evalCoarseHeightAt(ctx, sWrap, uM);
+      const denomU = (uP - uM) * ctx.halfWidthM;
+      const slopeU = denomU > 0 ? (hUP - hUM) / denomU : 0;
+
+      const ds = 0.001;
+      const hSP = evalCoarseHeightAt(ctx, sWrap + ds, uIn);
+      const hSM = evalCoarseHeightAt(ctx, sWrap - ds, uIn);
+      const denomS = 2 * ds * (TILE_BASE_M / ctx.invTilesAround0);
+      const slopeS = denomS > 0 ? (hSP - hSM) / denomS : 0;
+      rimSlope = dhypot(slopeS, slopeU);
     }
   }
 

@@ -134,7 +134,8 @@ export interface RingContext {
   readonly hasWindowStrips: boolean;
   readonly reliefScale: number;
   readonly isAnnularSea: boolean;
-  /** True when any shell transform (enclosed rims, window strips, annular-sea, or reliefScale != 1) is active. */
+  readonly isTopopolisRivers: boolean;
+  /** True when any shell transform (enclosed rims, window strips, annular-sea, topopolis-rivers, or reliefScale != 1) is active. */
   readonly hasShellTransforms: boolean;
 
   // Layer 1: Builder layout (ocean and land bands).
@@ -495,7 +496,9 @@ export function ringContext(spec: RingSpec): RingContext {
   const hasWindows = hasWindowStrips(shell);
   const reliefScale = Number.isFinite(shell.reliefScale) ? clamp(shell.reliefScale, 0.05, 1) : 1;
   const isAnnularSea = shell.macroLayout === 'annular-sea';
-  const hasShellTransforms = isEnclosed || hasWindows || isAnnularSea || reliefScale !== 1;
+  const isTopopolisRivers = shell.macroLayout === 'topopolis-rivers';
+  const hasShellTransforms =
+    isEnclosed || hasWindows || isAnnularSea || isTopopolisRivers || reliefScale !== 1;
 
   // Analytical height bounds for raycastGround sky-skipping and range checks.
   const maxBuilderRaw = 1 + builderBandAmp;
@@ -521,6 +524,16 @@ export function ringContext(spec: RingSpec): RingContext {
     if (isAnnularSea) {
       maxPossibleHeightM = Math.max(maxPossibleHeightM, 650 + scaledMaxAmp + 1);
       minPossibleHeightM = Math.min(minPossibleHeightM, -200 - scaledMaxAmp - 1);
+    }
+    if (isTopopolisRivers) {
+      maxPossibleHeightM = Math.max(
+        maxPossibleHeightM,
+        3600 * reliefScale + scaledMaxAmp + scaledMaxTerrace + 1,
+      );
+      minPossibleHeightM = Math.min(
+        minPossibleHeightM,
+        -80 * reliefScale - scaledMaxAmp - scaledMaxTerrace - 1,
+      );
     }
     if (hasWindows) {
       maxPossibleHeightM = Math.max(maxPossibleHeightM, 1);
@@ -550,6 +563,7 @@ export function ringContext(spec: RingSpec): RingContext {
     hasWindowStrips: hasWindows,
     reliefScale,
     isAnnularSea,
+    isTopopolisRivers,
     hasShellTransforms,
     builderPeriodS,
     builderSeed,

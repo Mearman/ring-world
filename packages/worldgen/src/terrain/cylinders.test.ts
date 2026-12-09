@@ -19,13 +19,14 @@ import {
   materialAt,
   omittedOctaveBound,
   sampleCoarse,
+  topopolisRiverInfoAt,
   WINDOW_DECK_HEIGHT_M,
 } from './layers.ts';
 import { generateTile, generateTileTs } from './tile.ts';
 
 describe('parametric enclosed cylinders (worldgen)', () => {
   it('accepts 4,096 m quantum enclosed cylinders and rejects unquantised circumferences', () => {
-    for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
+    for (const id of ['oneill', 'colony-closed', 'rama', 'topopolis'] as const) {
       const { spec } = ringSpecFromName(`cyl-${id}`, presets[id]);
       const ctx = ringContext(spec);
       expect(ctx.isEnclosed).toBe(true);
@@ -196,7 +197,7 @@ describe('parametric enclosed cylinders (worldgen)', () => {
   });
 
   it('computes 1024x512 cylinder overview sizes, preserves open rings, and matches sampleCoarse', () => {
-    for (const id of ['oneill', 'colony-closed', 'rama'] as const) {
+    for (const id of ['oneill', 'colony-closed', 'rama', 'topopolis'] as const) {
       const { spec } = ringSpecFromName(`ov-cyl-${id}`, presets[id]);
       expect(overviewSize(spec)).toEqual([1024, 512]);
       expect(overviewSize(spec, 512)).toEqual([512, 512]);
@@ -253,5 +254,112 @@ describe('parametric enclosed cylinders (worldgen)', () => {
     );
     expect(hitNorth.hitNormal).toBeDefined();
     expect(hitNorth.pos.h).toBeGreaterThan(gN - 0.1);
+  });
+
+  it("builds Heaven's River (topopolis) with four alternating meandering rivers, dry uplands, end barriers with lock notches, and level-9 tile parity/wrap", () => {
+    const { spec } = ringSpecFromName('heavens-river', presets.topopolis);
+    const ctx = ringContext(spec);
+    const C = spec.circumferenceM;
+    expect(ctx.isEnclosed).toBe(true);
+    expect(ctx.isTopopolisRivers).toBe(true);
+    expect(ctx.hasShellTransforms).toBe(true);
+    expect(C).toBe(557_056);
+
+    const wInfo = emptyWaterInfo();
+    for (let k = 0; k < 4; k++) {
+      const expectedDirU = k % 2 === 0 ? 1 : -1;
+      const centers: number[] = [];
+      for (const uNorm of [-0.6, 0, 0.4]) {
+        const info = topopolisRiverInfoAt(ctx, k / 4, uNorm);
+        expect(info.riverIndex).toBe(k);
+        expect(info.flowDirU).toBe(expectedDirU);
+
+        const pos = fromAbsS(info.centerS * C, C);
+        const uM = uNorm * ctx.halfWidthM;
+        const h = groundAndWaterAt(ctx, pos.ts0, pos.s, uM, wInfo);
+        expect(h).toBeLessThan(ctx.waterLevelM);
+        expect(wInfo.kind).toBe(WATER_KIND_IDS.river);
+        expect(Math.sign(wInfo.flowU)).toBe(expectedDirU);
+      }
+      for (const uSample of [-0.75, -0.5, -0.25, 0, 0.25, 0.5, 0.75]) {
+        const info = topopolisRiverInfoAt(ctx, k / 4, uSample);
+        centers.push(((info.centerS - k / 4 + 1.5) % 1) - 0.5);
+      }
+      const spread = Math.max(...centers) - Math.min(...centers);
+      expect(spread).toBeGreaterThan(0.015);
+
+      // Inter-river midpoints stay well above waterLevelM as dry uplands.
+      const midS = ((k + 0.5) / 4) % 1;
+      const midPos = fromAbsS(midS * C, C);
+      const midH = groundAndWaterAt(ctx, midPos.ts0, midPos.s, 0, wInfo);
+      expect(midH).toBeGreaterThan(50);
+      expect(wInfo.kind).toBe(WATER_KIND_IDS.none);
+
+      // End barriers rise > 1,400 m between rivers while river lock notches stay submerged.
+      for (const endUNorm of [-0.992, 0.992]) {
+        const uEndM = endUNorm * ctx.halfWidthM;
+        const barrierH = heightAt(ctx, midPos.ts0, midPos.s, uEndM);
+        expect(barrierH).toBeGreaterThan(1400);
+
+        const endInfo = topopolisRiverInfoAt(ctx, k / 4, endUNorm);
+        const lockPos = fromAbsS(endInfo.centerS * C, C);
+        const lockH = groundAndWaterAt(ctx, lockPos.ts0, lockPos.s, uEndM, wInfo);
+        expect(lockH).toBeLessThan(ctx.waterLevelM);
+        expect(wInfo.kind).toBe(WATER_KIND_IDS.river);
+      }
+    }
+
+    // Level-9 tiles (17 tiles around at C = 557,056 m): verify TS/WASM fallback parity and ts=17 wrap.
+    for (const ts of [0, 4, 8, 12, 16]) {
+      const tile = generateTile(ctx, { level: 9, ts, tu: 0 });
+      const tileTs = generateTileTs(ctx, { level: 9, ts, tu: 0 });
+      expect(tile.heights).toEqual(tileTs.heights);
+      expect(tile.material).toEqual(tileTs.material);
+    }
+
+    const tile0 = generateTile(ctx, { level: 9, ts: 0, tu: 0 });
+    const tile17 = generateTile(ctx, { level: 9, ts: 17, tu: 0 });
+    expect(tile17.heights).toEqual(tile0.heights);
+    expect(tile17.material).toEqual(tile0.material);
+
+    const level9Bound = omittedOctaveBound(ctx, 9, 0) + 2e-3;
+    expect(Number.isFinite(level9Bound)).toBe(true);
+    for (const [vx, vy] of [
+      [0, 0],
+      [32, 17],
+      [TILE_QUADS - 1, TILE_QUADS - 1],
+    ] as const) {
+      const pos = fromAbsS(vx * 512, C);
+      const u = vy * 512;
+      const idxH = (vy + 1) * TILE_HEIGHT_SAMPLES + (vx + 1);
+      expect(
+        Math.abs((tile0.heights[idxH] as number) - Math.fround(heightAt(ctx, pos.ts0, pos.s, u))),
+      ).toBeLessThanOrEqual(level9Bound);
+    }
+
+    const tileL0 = generateTile(ctx, { level: 0, ts: 0, tu: 0 });
+    for (const [vx, vy] of [
+      [0, 0],
+      [32, 17],
+      [TILE_QUADS - 1, TILE_QUADS - 1],
+    ] as const) {
+      const idxH = (vy + 1) * TILE_HEIGHT_SAMPLES + (vx + 1);
+      const idxM = vy * TILE_MATERIAL_SAMPLES + vx;
+      expect(Object.is(tileL0.heights[idxH], Math.fround(heightAt(ctx, 0, vx, vy)))).toBe(true);
+      expect(tileL0.material[idxM]).toBe(materialAt(ctx, 0, vx, vy));
+    }
+
+    const ground = groundFor(ctx);
+    const uplandPos = fromAbsS(0.125 * C, C);
+    const uH = ground.heightAt(uplandPos.ts0, uplandPos.s, 0);
+    expect(uH).toBeGreaterThan(50);
+    const hitUpland = ground.sweepCapsule(
+      { ...uplandPos, u: 0, h: uH + 3 },
+      { ...uplandPos, u: 0, h: uH - 3 },
+      0.4,
+      1.8,
+    );
+    expect(hitUpland.hitNormal).toBeDefined();
+    expect(hitUpland.pos.h).toBeGreaterThan(uH - 0.1);
   });
 });

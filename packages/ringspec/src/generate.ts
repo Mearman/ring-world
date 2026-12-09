@@ -193,9 +193,14 @@ const ARTIFICIAL_KIND_SET = new Set<string>(ALL_ARTIFICIAL_KINDS);
 const CYCLE_MODE_SET = new Set<string>(['raman-ramp', 'diurnal', 'steady']);
 const ENCLOSURE_SET = new Set<string>(['open-rim', 'enclosed']);
 const ENDCAP_SHAPE_SET = new Set<string>(['flat', 'hemisphere', 'bowl']);
-const ENDCAP_FEATURES_SET = new Set<string>(['none', 'docking-hub', 'rama-poles']);
+const ENDCAP_FEATURES_SET = new Set<string>([
+  'none',
+  'docking-hub',
+  'rama-poles',
+  'mountain-barrier',
+]);
 const WINDOW_DECK_SET = new Set<string>(['walkable', 'walled']);
-const MACRO_LAYOUT_SET = new Set<string>(['standard', 'annular-sea']);
+const MACRO_LAYOUT_SET = new Set<string>(['standard', 'annular-sea', 'topopolis-rivers']);
 
 const isArtificialKind = (v: unknown): v is ArtificialLightKind =>
   typeof v === 'string' && ARTIFICIAL_KIND_SET.has(v);

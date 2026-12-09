@@ -12,6 +12,7 @@ export const TOUR_PRESET_ORDER: readonly RingClass[] = [
   'tuned',
   'small',
   'bishop',
+  'topopolis',
   'oneill',
   'colony-closed',
   'rama',

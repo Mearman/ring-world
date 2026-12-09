@@ -438,6 +438,20 @@ describe('ring-picker parametric shell and lighting configurator', () => {
     expect(navPaths).toHaveLength(2);
     expect(navPaths[1]).toBe('/r/side-seven?class=oneill&flags=hud');
 
+    cf.value = 'mountain-barrier';
+    ml.value = 'topopolis-rivers';
+    el.querySelector('[data-shell-action="apply"]')?.click();
+    expect(navPaths).toHaveLength(3);
+    const topoUrl = navPaths[2] ?? '';
+    expect(topoUrl).toContain('endcapfeatures=mountain-barrier');
+    expect(topoUrl).toContain('layout=topopolis-rivers');
+    const parsedTopo = parseAddress(topoUrl);
+    expect('error' in parsedTopo).toBe(false);
+    if (!('error' in parsedTopo)) {
+      expect(parsedTopo.overrides.endcapFeatures).toBe('mountain-barrier');
+      expect(parsedTopo.overrides.macroLayout).toBe('topopolis-rivers');
+    }
+
     inst.destroy?.();
   });
 });

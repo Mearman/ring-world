@@ -18,7 +18,7 @@ import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
 // Lazy glob: lists the files without loading them.
 const STILLS = Object.keys(import.meta.glob('../../../assets/concepts/**/*.jpg'));
 const RING_CLASSES: KnownRingClass[] = ['bishop', 'great', 'orbital', 'small', 'tuned'];
-const CYLINDER_CLASSES: KnownCylinderClass[] = ['colony-closed', 'oneill', 'rama'];
+const CYLINDER_CLASSES: KnownCylinderClass[] = ['colony-closed', 'oneill', 'rama', 'topopolis'];
 const STAR_CLASSES: KnownStarClass[] = ['binary', 'orange', 'red', 'white', 'yellow'];
 
 const real = {
@@ -166,6 +166,7 @@ describe('ring classes follow design section 01', () => {
       oneill: { spinMps: 195.85, periodS: 125.5, areaKm2: 805.3 },
       'colony-closed': { spinMps: 178.79, periodS: 114.5, areaKm2: 671.1 },
       rama: { spinMps: 207.27, periodS: 237.1, areaKm2: 2457.6 },
+      topopolis: { spinMps: 864.71, periodS: 644.2, areaKm2: 501974 },
     };
     for (const id of CYLINDER_CLASSES) {
       const rc = ringClass(id);

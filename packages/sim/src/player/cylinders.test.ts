@@ -21,7 +21,7 @@ import { resolvePlacement } from './place.ts';
 import { defaultGroundForRing, getPlayerState, placePlayer, setPlayerGround } from './system.ts';
 
 function cylinderSpec(
-  id: 'oneill' | 'colony-closed' | 'rama',
+  id: 'oneill' | 'colony-closed' | 'rama' | 'topopolis',
   extra: Record<string, unknown> = {},
 ): RingSpec {
   const preset = presets[id];
@@ -151,7 +151,7 @@ describe('cylinder sim physics, walled windows, placement, and craft air', () =>
   });
 
   it('computes pressurized full-radius craft air thickness and density on enclosed cylinders', () => {
-    for (const id of ['oneill', 'rama'] as const) {
+    for (const id of ['oneill', 'rama', 'topopolis'] as const) {
       const spec = cylinderSpec(id);
       expect(craftAirThicknessM(spec)).toBeCloseTo(spec.radiusM, 6);
       const midDensity = airDensityAt(spec, 2_000);
@@ -160,5 +160,40 @@ describe('cylinder sim physics, walled windows, placement, and craft air', () =>
       expect(upperDensity).toBeGreaterThan(0);
       expect(airDensityAt(spec, spec.radiusM)).toBe(0);
     }
+  });
+
+  it("spawns safely on Heaven's River upland terrain, clamps fly bounds, and reflects 0.86 g spin gravity", () => {
+    const topo = cylinderSpec('topopolis');
+    const w = createWorld();
+    const spawn = fromAbsS(0.125 * topo.circumferenceM, topo.circumferenceM, 0, 0);
+    setRing(w, topo, spawn, [0, 0]);
+    expect(w.spin.gravityG).toBeCloseTo(0.86, 2);
+    expect(w.spin.effectiveG * 9.80665).toBeCloseTo(8.43, 1);
+
+    const ground = defaultGroundForRing(topo);
+    const placed = placePlayer(w, ground, spawn, [0, 0], {
+      maxSearchRadiusM: Math.max(512, topo.widthM * 0.48),
+    });
+    expect(placed.mode).toBe('walk');
+    expect(placed.pos.h).toBeGreaterThan(50);
+
+    const fly = { speedLog10: 1 };
+    setFlySpeed(fly, 5); // 100 km/s
+    setMode(w, 'fly');
+    const bounds = {
+      maxAltM: Math.max(10, topo.radiusM * 0.94),
+      maxAbsU: Math.max(0, topo.widthM * 0.5 - 2),
+    };
+    const upRight = input({ moveX: 1, buttons: INPUT_BUTTONS.jump });
+    flyStep(
+      w.view,
+      fly,
+      { cur: upRight, prev: emptyInputState(), primed: true },
+      topo.circumferenceM,
+      1.5,
+      bounds,
+    );
+    expect(w.view.pos.h).toBeCloseTo(bounds.maxAltM, 3);
+    expect(Math.abs(w.view.pos.u)).toBeLessThanOrEqual(bounds.maxAbsU + 1e-6);
   });
 });

@@ -28,9 +28,14 @@ const LIGHT_CONVENIENCE_ALIASES: readonly ArtificialLightKind[] = [
 ];
 const ENCLOSURES: readonly EnclosureKind[] = ['open-rim', 'enclosed'];
 const ENDCAP_SHAPES: readonly EndcapShape[] = ['flat', 'hemisphere', 'bowl'];
-const ENDCAP_FEATURES: readonly EndcapFeatures[] = ['none', 'docking-hub', 'rama-poles'];
+const ENDCAP_FEATURES: readonly EndcapFeatures[] = [
+  'none',
+  'docking-hub',
+  'rama-poles',
+  'mountain-barrier',
+];
 const WINDOW_DECKS: readonly WindowDeckMode[] = ['walkable', 'walled'];
-const MACRO_LAYOUTS: readonly MacroLayoutKind[] = ['standard', 'annular-sea'];
+const MACRO_LAYOUTS: readonly MacroLayoutKind[] = ['standard', 'annular-sea', 'topopolis-rivers'];
 const CYCLE_MODES: readonly LinearStripCycleMode[] = ['raman-ramp', 'diurnal', 'steady'];
 
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;

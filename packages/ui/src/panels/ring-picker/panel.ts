@@ -606,10 +606,12 @@ const panel: Panel = {
       ['none', 'None'],
       ['docking-hub', 'Docking hub'],
       ['rama-poles', 'Rama poles'],
+      ['mountain-barrier', 'Mountain barrier'],
     ]);
     const macroLayoutCtrl = makeShellSelect('Layout', 'macroLayout', [
       ['standard', 'Standard'],
       ['annular-sea', 'Annular sea'],
+      ['topopolis-rivers', 'Topopolis rivers'],
     ]);
     const cycleModeCtrl = makeShellSelect('Light cycle', 'cycleMode', [
       ['raman-ramp', 'Raman ramp'],

@@ -22,6 +22,7 @@ export const RING_PRESET_ORDER = [
   'oneill',
   'colony-closed',
   'rama',
+  'topopolis',
   'small',
   'bishop',
   'tuned',

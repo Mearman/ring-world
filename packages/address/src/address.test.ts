@@ -279,6 +279,19 @@ describe('round trip', () => {
     expect(zeroSpin.overrides).toEqual({ ringClass: 'oneill', spinMps: 0 });
     expect(formatAddress(zeroSpin)).toBe('/r/side-seven?class=oneill&spin=0');
 
+    // Heaven's River topopolis overrides round-trip canonically.
+    const topopolis = ok(
+      '/r/heavens-river?layout=topopolis-rivers&endcapfeatures=mountain-barrier&class=topopolis',
+    );
+    expect(topopolis.overrides).toEqual({
+      ringClass: 'topopolis',
+      endcapFeatures: 'mountain-barrier',
+      macroLayout: 'topopolis-rivers',
+    });
+    expect(formatAddress(topopolis)).toBe(
+      '/r/heavens-river?class=topopolis&endcapfeatures=mountain-barrier&layout=topopolis-rivers',
+    );
+
     const halfSpin = ok('/r/side-seven?spin=120.5432&class=oneill');
     expect(halfSpin.overrides).toEqual({ ringClass: 'oneill', spinMps: 120.543 });
     expect(formatAddress(halfSpin)).toBe('/r/side-seven?class=oneill&spin=120.543');
