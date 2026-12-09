@@ -2,6 +2,7 @@
 // Formatting helpers are zero-DOM so they execute and are tested directly under Node.
 import { formatAddress } from '@arcward/address';
 import type { RingClass, WorldAddress } from '@arcward/core';
+import { withBase } from '../base-path.ts';
 import { embedPostcardPngMetadata, type PostcardPngMetadata } from './png-meta.ts';
 
 /** Maximum output width or height (px) when scaling exports to prevent canvas allocation OOM. */
@@ -95,7 +96,7 @@ export function formatPostcardUrl(
   address: WorldAddress,
   origin: string,
 ): { fullUrl: string; displayUrl: string } {
-  const path = formatAddress(address);
+  const path = withBase(formatAddress(address));
   const fullUrl = new URL(path, origin).href;
   const stripped = fullUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '');
   const displayUrl =

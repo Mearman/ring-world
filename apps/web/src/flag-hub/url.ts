@@ -3,6 +3,7 @@
 import { formatAddress } from '@arcward/address';
 import type { WorldAddress } from '@arcward/core';
 import type { App } from '../app.ts';
+import { withBase } from '../base-path.ts';
 import { appendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { addressFromView } from '../world.ts';
 
@@ -54,7 +55,7 @@ export function buildFlagHubUrl(
           timeS: 'timeS' in view && typeof view.timeS === 'number' ? view.timeS : 0,
         })
       : baseAddr;
-    return appendKeptQueryExtras(formatAddress(nextAddr), {
+    return appendKeptQueryExtras(withBase(formatAddress(nextAddr)), {
       telemetry: params.get('telemetry'),
       quality: params.get('q'),
       tour: params.get('tour') === '1',

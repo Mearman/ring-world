@@ -8,6 +8,7 @@ import {
   formatCairnPhrase,
   SIGNAL_CAIRNS_FLAG,
 } from '@arcward/sim';
+import { withBase } from '../base-path.ts';
 import { sectorOf } from '../world.ts';
 
 /** Query parameter carrying an optional validated read-only cairn phrase preview token. */
@@ -51,14 +52,16 @@ export function buildCairnPermalink(
       ? { ringClass: spec.ringClass }
       : {};
 
-  const path = formatAddress({
-    ring: spec.name,
-    overrides,
-    sector: sec.sector,
-    x: roundKm(sec.x),
-    y: roundKm(sec.y),
-    flags,
-  });
+  const path = withBase(
+    formatAddress({
+      ring: spec.name,
+      overrides,
+      sector: sec.sector,
+      x: roundKm(sec.x),
+      y: roundKm(sec.y),
+      flags,
+    }),
+  );
 
   const code = encodeCairnPhraseCode(cairn.phrase);
   const sep = path.includes('?') ? '&' : '?';

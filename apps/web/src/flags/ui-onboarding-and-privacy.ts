@@ -7,6 +7,7 @@ import { presets as ringPresets } from '@arcward/ringspec';
 import { MAX_SPEED_LOG10, MIN_SPEED_LOG10, NOTCHES_PER_DECADE } from '@arcward/sim';
 import type { DebugHopKind } from '@arcward/ui';
 import { DEFAULT_START_DAY_FRACTION } from '../app.ts';
+import { stripBase, withBase } from '../base-path.ts';
 import { craftUiApi, subscribeCraftTelemetry } from '../craft/bridge.ts';
 import { instantClassSwitchUiApi } from '../instant-class-switch/bridge.ts';
 import { createExploreBinding, totalRingSectors } from '../integration/explore-api.ts';
@@ -26,7 +27,7 @@ let pendingArrival: 'fresh' | 'shared' | undefined;
  * active `?telemetry=off|on` and `?q=low|high` query parameters unless overridden by `path`.
  */
 export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
-  const dest = new URL(path, origin);
+  const dest = new URL(withBase(path), origin);
   const params = new URLSearchParams(currentSearch);
   const keptTelemetry = params.get('telemetry');
   if ((keptTelemetry === 'off' || keptTelemetry === 'on') && !dest.searchParams.has('telemetry')) {
@@ -52,7 +53,7 @@ function labelPreset(id: string): string {
  * a sector) are shared arrivals (docs/design/31-onboarding.md).
  */
 function detectArrival(pathname: string): 'fresh' | 'shared' {
-  if (pathname === '/' || pathname === '') return 'fresh';
+  if (stripBase(pathname) === '/' || pathname === '') return 'fresh';
   try {
     const expected = sessionStorage.getItem(FRESH_NAV_KEY);
     if (expected !== null) {

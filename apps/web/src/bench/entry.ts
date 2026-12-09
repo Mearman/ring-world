@@ -5,6 +5,7 @@
 import type { ObsRecord, Quality } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { WorkerFactory } from '../app.ts';
+import { withBase } from '../base-path.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
@@ -41,7 +42,7 @@ function targetLocation(search: string): { pathname: string; search: string; has
   if (!rawAddress) {
     return { pathname: location.pathname, search, hash: location.hash };
   }
-  const u = new URL(rawAddress, location.origin);
+  const u = new URL(withBase(rawAddress), location.origin);
   // Forward extra flags if provided on the runner query string.
   const extraFlags = params.get('flags');
   if (extraFlags) {

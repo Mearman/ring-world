@@ -13,6 +13,7 @@ import {
   isValidChimeScale,
   PHYSICAL_ARTIFACTS_FLAG,
 } from '@arcward/sim';
+import { withBase } from '../base-path.ts';
 import { sectorOf } from '../world.ts';
 
 /** Query parameter carrying an optional validated read-only artifact preview token. */
@@ -76,14 +77,16 @@ export function buildArtifactPermalink(
   const flags = opts.flags ? [...opts.flags] : [PHYSICAL_ARTIFACTS_FLAG];
   if (!flags.includes(PHYSICAL_ARTIFACTS_FLAG)) flags.push(PHYSICAL_ARTIFACTS_FLAG);
 
-  const path = formatAddress({
-    ring: spec.name,
-    sector: sec.sector,
-    x: roundKm(sec.x),
-    y: roundKm(sec.y),
-    overrides: opts.overrides ?? {},
-    flags,
-  });
+  const path = withBase(
+    formatAddress({
+      ring: spec.name,
+      sector: sec.sector,
+      x: roundKm(sec.x),
+      y: roundKm(sec.y),
+      overrides: opts.overrides ?? {},
+      flags,
+    }),
+  );
 
   const token =
     artifact.kind === 'bottle'
