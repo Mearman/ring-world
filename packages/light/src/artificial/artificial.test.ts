@@ -1,9 +1,11 @@
 import { type ArtificialLight, LIGHT_BLOCK_FLOATS, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { NIGHT_SKY_FLOOR } from '../constants.ts';
-import { createLightSample } from '../light.ts';
+import { createLightSample, lightAt, timeForDayFraction } from '../light.ts';
+import { ringSpectacles } from '../spectacle.ts';
+import { lightAtBatchInto } from '../wasm/batch.ts';
 import {
   ARTIFICIAL_SEGMENTS,
   artificialDayFractionAt,
@@ -495,5 +497,156 @@ describe('CPU vs WGSL mirror agreement (dead segments + 1,000+ sample points)', 
     expect(out.sunDirLocal.every(Number.isFinite)).toBe(true);
     expect(Math.hypot(...out.sunDirLocal)).toBeCloseTo(1, 9);
     expect(out.sunDirLocal[1]).toBeCloseTo(-1, 9);
+  });
+});
+
+function makeCylinderSpec(
+  classId: 'oneill' | 'colony-closed' | 'rama',
+  condition = 1,
+  cycleMode?: 'raman-ramp' | 'diurnal' | 'steady',
+): RingSpec {
+  const { spec } = ringSpecFromName(`test-${classId}`, {
+    ...(presets[classId] ?? {}),
+    ...(cycleMode ? { cycleMode } : {}),
+  });
+  if (spec.light.kind !== 'artificial') throw new Error(`expected artificial for ${classId}`);
+  return {
+    ...spec,
+    light: {
+      kind: 'artificial',
+      artificial: { ...spec.light.artificial, condition },
+    },
+  };
+}
+
+describe("cylinder optics (O'Neill mirrors, Side 3 axial-rod, Rama linear-strips)", () => {
+  it('agrees between CPU TS evaluation, lightAtBatch, and float32 WGSL mirror (< 1e-4)', () => {
+    const specs: RingSpec[] = [
+      makeCylinderSpec('oneill', 1),
+      makeCylinderSpec('oneill', 0.5),
+      makeCylinderSpec('colony-closed', 1),
+      makeCylinderSpec('colony-closed', 0.9),
+      makeCylinderSpec('rama', 1, 'raman-ramp'),
+      makeCylinderSpec('rama', 1, 'diurnal'),
+      makeCylinderSpec('rama', 1, 'steady'),
+    ];
+    const rng = makeRng(0xcafe_babe);
+    const buf = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const gpuOut = createLightSample();
+    const cpuOut = createLightSample();
+
+    for (const spec of specs) {
+      if (spec.light.kind !== 'artificial') throw new Error('expected artificial');
+      const art = spec.light.artificial;
+      const dayS = artificialDayLengthS(art);
+      const count = 128;
+      const absSArr = new Float64Array(count);
+      const uArr = new Float64Array(count);
+      const dirX = new Float64Array(count);
+      const dirY = new Float64Array(count);
+      const dirZ = new Float64Array(count);
+      const visArr = new Float64Array(count);
+      const skyArr = new Float64Array(count);
+
+      const timeS = (rng() * 1.5 + 0.1) * dayS;
+      for (let i = 0; i < count; i++) {
+        const sNorm = i / count;
+        const uNorm = rng() * 2 - 1;
+        const u = uNorm * (spec.widthM * 0.5);
+        const absS = sNorm * spec.circumferenceM;
+        absSArr[i] = absS;
+        uArr[i] = u;
+
+        lightAt(spec, absS, u, timeS, cpuOut);
+        artificialPackUniforms(spec, art, timeS, buf);
+        sampleArtificialLightMirror(buf, sNorm, uNorm, gpuOut);
+
+        expect(Math.abs(cpuOut.sunVisible - gpuOut.sunVisible)).toBeLessThan(1e-4);
+        expect(Math.abs(cpuOut.skyLight - gpuOut.skyLight)).toBeLessThan(1e-4);
+        expect(Math.abs(cpuOut.sunDirLocal[0] - gpuOut.sunDirLocal[0])).toBeLessThan(1e-4);
+        expect(Math.abs(cpuOut.sunDirLocal[1] - gpuOut.sunDirLocal[1])).toBeLessThan(1e-4);
+        expect(Math.abs(cpuOut.sunDirLocal[2] - gpuOut.sunDirLocal[2])).toBeLessThan(1e-4);
+      }
+
+      lightAtBatchInto(spec, absSArr, uArr, timeS, dirX, dirY, dirZ, visArr, skyArr, count);
+      for (let i = 0; i < count; i++) {
+        lightAt(spec, absSArr[i] as number, uArr[i] as number, timeS, cpuOut);
+        expect(Math.abs((visArr[i] as number) - cpuOut.sunVisible)).toBeLessThan(1e-6);
+        expect(Math.abs((skyArr[i] as number) - cpuOut.skyLight)).toBeLessThan(1e-6);
+        expect(Math.abs((dirX[i] as number) - cpuOut.sunDirLocal[0])).toBeLessThan(1e-6);
+        expect(Math.abs((dirY[i] as number) - cpuOut.sunDirLocal[1])).toBeLessThan(1e-6);
+        expect(Math.abs((dirZ[i] as number) - cpuOut.sunDirLocal[2])).toBeLessThan(1e-6);
+      }
+    }
+  });
+
+  it("O'Neill mirrors reflect axial dawn/noon/dusk and symmetric strip offsets", () => {
+    const spec = makeCylinderSpec('oneill', 1);
+    const noonT = timeForDayFraction(spec, 0, 0.5);
+    const noon = lightAt(spec, 0, 0, noonT);
+    expect(noon.sunDirLocal[0]).toBeCloseTo(0, 6);
+    expect(noon.sunDirLocal[1]).toBeCloseTo(0, 6);
+    expect(noon.sunDirLocal[2]).toBeCloseTo(1, 6);
+    expect(noon.sunVisible).toBeGreaterThan(0.95);
+
+    const dawn = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0.25));
+    const dusk = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0.75));
+    expect(dawn.sunDirLocal[1]).toBeGreaterThan(0.3);
+    expect(dusk.sunDirLocal[1]).toBeLessThan(-0.3);
+    expect(dawn.sunDirLocal[1]).toBeCloseTo(-dusk.sunDirLocal[1], 6);
+
+    const night = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0));
+    expect(night.sunVisible).toBe(0);
+
+    // Strip edges (+30 deg vs -30 deg around strip 0 center) reflect symmetrically.
+    const posEdge = lightAt(spec, (1 / 12) * spec.circumferenceM, 0, noonT);
+    const negEdge = lightAt(spec, (11 / 12) * spec.circumferenceM, 0, noonT);
+    expect(posEdge.sunDirLocal[0]).toBeCloseTo(-negEdge.sunDirLocal[0], 6);
+    expect(posEdge.sunDirLocal[0]).toBeLessThan(-0.4);
+  });
+
+  it('Rama linear-strips drive staggered raman-ramp, uniform full illumination, and steady mode', () => {
+    const spec = makeCylinderSpec('rama', 1, 'raman-ramp');
+    const dark = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0));
+    expect(dark.sunVisible).toBe(0);
+
+    // Early ignition lights North trenches before South trenches, tilting incident light toward +u.
+    const rampNorth = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0.14));
+    expect(rampNorth.sunVisible).toBeGreaterThan(0.15);
+    expect(rampNorth.sunDirLocal[1]).toBeGreaterThan(0.1);
+
+    // Symmetrical departure dim-out at t = 0.88 matches t = 0.12.
+    const dep = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0.88));
+    const arr = lightAt(spec, 0, 0, timeForDayFraction(spec, 0, 0.12));
+    expect(dep.sunVisible).toBeCloseTo(arr.sunVisible, 5);
+
+    // At t = 0.5 all 6 trenches blaze with < 15% circumferential variation.
+    const midT = timeForDayFraction(spec, 0, 0.5);
+    let minVis = 1;
+    let maxVis = 0;
+    for (let i = 0; i < 60; i++) {
+      const s = lightAt(spec, (i / 60) * spec.circumferenceM, 0, midT);
+      minVis = Math.min(minVis, s.sunVisible);
+      maxVis = Math.max(maxVis, s.sunVisible);
+    }
+    expect(minVis).toBeGreaterThan(0.8);
+    expect((maxVis - minVis) / maxVis).toBeLessThan(0.15);
+
+    // Steady mode keeps full illumination at t = 0.
+    const steady = makeCylinderSpec('rama', 1, 'steady');
+    expect(lightAt(steady, 0, 0, timeForDayFraction(steady, 0, 0)).sunVisible).toBeGreaterThan(0.8);
+    expect(ringSpectacles(spec).length).toBe(3);
+  });
+
+  it('Side 3 axial-rod stays symmetric circumferentially and tilts inward past uNorm = 0.88', () => {
+    const spec = makeCylinderSpec('colony-closed', 1);
+    const noonT = timeForDayFraction(spec, 0, 0.5);
+    const a = lightAt(spec, 0, 0, noonT);
+    const b = lightAt(spec, 0.37 * spec.circumferenceM, 0, noonT);
+    expect(a.sunVisible).toBeCloseTo(b.sunVisible, 6);
+    expect(a.sunDirLocal[2]).toBeCloseTo(1, 6);
+
+    const endcapWall = lightAt(spec, 0, spec.widthM * 0.49, noonT);
+    expect(endcapWall.sunDirLocal[1]).toBeLessThan(-0.3);
   });
 });

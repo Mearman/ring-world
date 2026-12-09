@@ -3,7 +3,14 @@
 
 import type { RingSpec } from '@arcward/core';
 import { clamp, datan2, dcos, dsin, dsqrt, fract } from '@arcward/detmath';
-import { AXIS_CYCLE_HI, AXIS_CYCLE_LO, TRACK_BEAM_HI, TRACK_BEAM_LO } from './artificial/index.ts';
+import {
+  AXIS_CYCLE_HI,
+  AXIS_CYCLE_LO,
+  MIRROR_CYCLE_HI,
+  MIRROR_CYCLE_LO,
+  TRACK_BEAM_HI,
+  TRACK_BEAM_LO,
+} from './artificial/index.ts';
 import { HALF_PI, MIN_ALPHA_RAD, TWO_PI } from './constants.ts';
 import { dayFractionAt, dayLengthS, duskDurationS } from './light.ts';
 
@@ -115,9 +122,21 @@ function spectacleOnsetFraction(spec: RingSpec, kind: SpectacleKind): number {
       return unitFract(1 - angleForZ(-safeAlpha) / TWO_PI);
     }
     case 'artificial': {
-      const isAxis = spec.light.artificial?.kind === 'axis-line';
-      const lo = isAxis ? AXIS_CYCLE_LO : TRACK_BEAM_LO;
-      const hi = isAxis ? AXIS_CYCLE_HI : TRACK_BEAM_HI;
+      const art = spec.light.artificial;
+      if (art?.kind === 'linear-strips') {
+        const mode = art.cycleMode ?? 'raman-ramp';
+        if (mode === 'steady') return 0.5;
+        if (mode === 'raman-ramp') {
+          if (kind === 'dawn') return 0.04;
+          if (kind === 'dusk') return 0.74;
+          return 0.96;
+        }
+      }
+      const useMirror = art?.kind === 'mirrors';
+      const useAxis =
+        art?.kind === 'axis-line' || art?.kind === 'axial-rod' || art?.kind === 'linear-strips';
+      const lo = useMirror ? MIRROR_CYCLE_LO : useAxis ? AXIS_CYCLE_LO : TRACK_BEAM_LO;
+      const hi = useMirror ? MIRROR_CYCLE_HI : useAxis ? AXIS_CYCLE_HI : TRACK_BEAM_HI;
       const thetaLo = dacos(-lo);
       const thetaHi = dacos(-hi);
       if (kind === 'dawn') return unitFract(thetaLo / TWO_PI);

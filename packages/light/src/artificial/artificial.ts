@@ -3,6 +3,7 @@
 
 import {
   type ArtificialLight,
+  type ArtificialLightKind,
   LIGHT_BLOCK_FLOATS,
   type LightSample,
   type RingSpec,
@@ -27,9 +28,16 @@ export const ARTIFICIAL_SEGMENTS = 24;
 /** Inner orbital track radius for `track-sun`, as a fraction of ring radius. */
 export const TRACK_SUN_RADIUS_OVER_R = 0.72;
 
+/** Fraction of habitat half-width covered by a central `axial-rod` luminaire column. */
+export const AXIAL_ROD_END_NORM = 0.88;
+
 /** Axis-line dimming curve thresholds in -cos(2pi * dayFraction). */
 export const AXIS_CYCLE_LO = -0.35;
 export const AXIS_CYCLE_HI = 0.45;
+
+/** O'Neill hinged exterior mirror opening curve thresholds in -cos(2pi * dayFraction). */
+export const MIRROR_CYCLE_LO = -0.32;
+export const MIRROR_CYCLE_HI = 0.38;
 
 /** Track-sun directional beam falloff thresholds in cos(delta). */
 export const TRACK_BEAM_LO = -0.15;
@@ -37,6 +45,15 @@ export const TRACK_BEAM_HI = 0.65;
 
 /** Minimum ember glow when a track-sun crosses a dead power-rail segment. */
 export const TRACK_DEAD_RAIL_EMBER = 0.08;
+
+/** Numeric uniform code stored in `light[1].x` for WGSL artificial luminaire dispatch. */
+export const ART_KIND_CODE: Readonly<Record<ArtificialLightKind, number>> = {
+  'axis-line': 0,
+  'track-sun': 1,
+  'axial-rod': 2,
+  'linear-strips': 3,
+  mirrors: 4,
+};
 
 /** Boundary feather fraction on each side of a segment for C1 continuity across seams. */
 const SEG_FEATHER = 0.1;
@@ -324,12 +341,36 @@ function dacos(x: number): number {
 export function artificialDuskDurationS(art: ArtificialLight): number {
   const dayS = artificialDayLengthS(art);
   if (dayS <= 0) return 0;
-  if (art.kind === 'axis-line') {
+  if (art.kind === 'axis-line' || art.kind === 'axial-rod') {
     const spanRad = dacos(AXIS_CYCLE_LO) - dacos(AXIS_CYCLE_HI);
     return (spanRad / TWO_PI) * dayS;
   }
+  if (art.kind === 'mirrors') {
+    const spanRad = dacos(MIRROR_CYCLE_LO) - dacos(MIRROR_CYCLE_HI);
+    return (spanRad / TWO_PI) * dayS;
+  }
+  if (art.kind === 'linear-strips') {
+    const mode = art.cycleMode ?? 'raman-ramp';
+    if (mode === 'steady') return 0;
+    if (mode === 'diurnal') {
+      const spanRad = dacos(AXIS_CYCLE_LO) - dacos(AXIS_CYCLE_HI);
+      return (spanRad / TWO_PI) * dayS;
+    }
+    return 0.22 * dayS;
+  }
   const spanRad = dacos(TRACK_BEAM_LO) - dacos(TRACK_BEAM_HI);
   return (spanRad / TWO_PI) * dayS;
+}
+
+function linearStripTrenchGain(k: number, dayPhase: number, cycleCode: number): number {
+  if (cycleCode > 1.5) return 1;
+  if (cycleCode > 0.5) return smoothstep(AXIS_CYCLE_LO, AXIS_CYCLE_HI, -dcos(TWO_PI * dayPhase));
+  const onStart = 0.04 + k * 0.032;
+  const offEnd = 0.96 - k * 0.032;
+  return (
+    smoothstep(onStart, onStart + 0.06, dayPhase) *
+    (1 - smoothstep(offEnd - 0.06, offEnd, dayPhase))
+  );
 }
 
 /** Pure TypeScript fallback evaluator for Scheme C artificial lighting (#1599). */
@@ -344,8 +385,9 @@ export function artificialLightIntoTs(
 ): LightSample {
   const safeS = safeFinite(sNorm, 0);
   const dayPhase = safeDayFrac(timeS, art.dayLengthS, art.phase);
-  artificialSegmentMasksInto(spec.seed, art.condition, _scratchMasks, repairedMask);
-  artificialFlickerInto(spec.seed, timeS, art.condition, _scratchFlicker, repairedMask);
+  const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
+  artificialSegmentMasksInto(spec.seed, cond, _scratchMasks, repairedMask);
+  artificialFlickerInto(spec.seed, timeS, cond, _scratchFlicker, repairedMask);
   const deadMask = _scratchMasks.deadMask;
   const dimMask = _scratchMasks.dimMask;
   const globalFlicker = _scratchFlicker.globalFlicker;
@@ -377,6 +419,164 @@ export function artificialLightIntoTs(
     out.sunDirLocal[0] = 0;
     out.sunDirLocal[1] = 0;
     out.sunDirLocal[2] = 1;
+    out.sunVisible = sunVisible;
+    out.skyLight = skyLight;
+    return out;
+  }
+
+  if (art.kind === 'axial-rod') {
+    const halfWidthOverR = safeHalfWidthOverR(spec);
+    const uNorm =
+      Number.isFinite(spec.widthM) && spec.widthM > 0
+        ? clamp((2 * safeFinite(u, 0)) / spec.widthM, -1, 1)
+        : 0;
+    const clampU = clamp(uNorm, -AXIAL_ROD_END_NORM, AXIAL_ROD_END_NORM);
+    const dy = (clampU - uNorm) * halfWidthOverR;
+    const invLen = 1 / dsqrt(1 + dy * dy);
+    out.sunDirLocal[0] = 0;
+    out.sunDirLocal[1] = dy * invLen + 0;
+    out.sunDirLocal[2] = invLen;
+
+    const cycle = smoothstep(AXIS_CYCLE_LO, AXIS_CYCLE_HI, -dcos(TWO_PI * dayPhase));
+    const uSeg = clamp(0.5 + 0.5 * uNorm, 0, 0.9999);
+    const segHealth = artificialSegmentHealth(uSeg, deadMask, dimMask, dimGain);
+    const sunVisible = clamp(cycle * segHealth * globalFlicker * invLen, 0, 1);
+    const skyLight =
+      NIGHT_SKY_FLOOR +
+      (1 - NIGHT_SKY_FLOOR) * clamp(0.88 * sunVisible + 0.12 * cycle * globalFlicker, 0, 1);
+
+    out.sunVisible = sunVisible;
+    out.skyLight = skyLight;
+    return out;
+  }
+
+  if (art.kind === 'linear-strips') {
+    const halfWidthOverR = safeHalfWidthOverR(spec);
+    const uNorm =
+      Number.isFinite(spec.widthM) && spec.widthM > 0
+        ? clamp((2 * safeFinite(u, 0)) / spec.widthM, -1, 1)
+        : 0;
+    const trenchPairs = Math.max(1, Math.min(6, Math.round((art.trenchCount ?? 6) / 2)));
+    const gap = clamp(safeFinite(art.midbandGapNorm ?? 0, 0), 0, 0.8);
+    const gapHalf = gap * 0.5;
+    const phaseRad = safeFinite(art.stripPhaseRad ?? 0, 0);
+    const cycleCode = art.cycleMode === 'steady' ? 2 : art.cycleMode === 'diurnal' ? 1 : 0;
+    const theta = TWO_PI * safeFract(safeS);
+
+    const duN = (clamp(uNorm, gapHalf, 0.92) - uNorm) * halfWidthOverR;
+    const duS = (clamp(uNorm, -0.92, -gapHalf) - uNorm) * halfWidthOverR;
+    const wN = 1 / dsqrt(1 + duN * duN);
+    const wS = 1 / dsqrt(1 + duS * duS);
+
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let totalW = 0;
+
+    for (let i = 0; i < trenchPairs; i++) {
+      const thetaI = phaseRad + (i / trenchPairs) * TWO_PI;
+      const d = (safeFract((thetaI - theta) / TWO_PI + 0.5) - 0.5) * TWO_PI;
+      const absD = Math.abs(d);
+      const halfD = absD * 0.5;
+      const cz = dsin(halfD);
+      const cx = (d >= 0 ? 1 : -1) * dcos(halfD);
+      const vf = cz * smoothstep(0.03, 0.18, absD);
+
+      const gN = linearStripTrenchGain(i, dayPhase, cycleCode);
+      const wn = vf * wN * gN;
+      const lenN = dsqrt(cx * cx + duN * duN + cz * cz);
+      if (lenN > 1e-6) {
+        sumX += (wn * cx) / lenN;
+        sumY += (wn * duN) / lenN;
+        sumZ += (wn * cz) / lenN;
+      }
+      totalW += wn;
+
+      const gS = linearStripTrenchGain(trenchPairs + i, dayPhase, cycleCode);
+      const ws = vf * wS * gS;
+      const lenS = dsqrt(cx * cx + duS * duS + cz * cz);
+      if (lenS > 1e-6) {
+        sumX += (ws * cx) / lenS;
+        sumY += (ws * duS) / lenS;
+        sumZ += (ws * cz) / lenS;
+      }
+      totalW += ws;
+    }
+
+    const dirLen2 = sumX * sumX + sumY * sumY + sumZ * sumZ;
+    if (dirLen2 > 1e-10) {
+      const invDir = 1 / dsqrt(dirLen2);
+      out.sunDirLocal[0] = sumX * invDir + 0;
+      out.sunDirLocal[1] = sumY * invDir + 0;
+      out.sunDirLocal[2] = sumZ * invDir + 0;
+    } else {
+      out.sunDirLocal[0] = 0;
+      out.sunDirLocal[1] = 0;
+      out.sunDirLocal[2] = 1;
+    }
+
+    const normScale = 3.95 * (trenchPairs / 3);
+    const rawVis = clamp(totalW / normScale, 0, 1);
+    const sunVisible = clamp(rawVis * cond * globalFlicker, 0, 1);
+    const skyLight =
+      NIGHT_SKY_FLOOR +
+      (1 - NIGHT_SKY_FLOOR) * clamp(0.65 * sunVisible + 0.35 * rawVis * cond * globalFlicker, 0, 1);
+
+    out.sunVisible = sunVisible;
+    out.skyLight = skyLight;
+    return out;
+  }
+
+  if (art.kind === 'mirrors') {
+    const strips = Math.max(1, Math.min(6, Math.round(art.stripCount ?? 3)));
+    const phaseRad = safeFinite(art.stripPhaseRad ?? 0, 0);
+    const sunSign = art.sunwardSign === -1 ? -1 : 1;
+    const tiltMin = clamp(safeFinite(art.tiltRangeRad?.[0] ?? 0.55, 0.55), 0.15, 1.35);
+    const tiltMax = clamp(safeFinite(art.tiltRangeRad?.[1] ?? 0.95, 0.95), tiltMin, 1.42);
+
+    const dayWave = -dcos(TWO_PI * dayPhase);
+    const sinDay = dsin(TWO_PI * dayPhase);
+    const mirrorOpen = smoothstep(MIRROR_CYCLE_LO, MIRROR_CYCLE_HI, dayWave);
+    const beta = clamp(0.7853981633974483 - (tiltMax - tiltMin) * 1.4 * sinDay, 0.18, 1.39);
+    const twoBeta = 2 * beta;
+    const sin2B = dsin(twoBeta);
+    const cos2B = dcos(twoBeta);
+
+    const period = TWO_PI / strips;
+    const theta = TWO_PI * safeFract(safeS);
+    const phi = safeFract((theta - phaseRad + period * 0.5) / TWO_PI) * TWO_PI;
+    const idx = Math.min(strips - 1, Math.max(0, Math.floor(phi / period)));
+    const delta = phi - idx * period - period * 0.5;
+
+    const dx = -sin2B * dsin(delta);
+    const dy = sunSign * cos2B;
+    const dz = sin2B * dcos(delta);
+    const dLen2 = dx * dx + dy * dy + dz * dz;
+    if (dLen2 > 1e-12) {
+      const invD = 1 / dsqrt(dLen2);
+      out.sunDirLocal[0] = dx * invD + 0;
+      out.sunDirLocal[1] = dy * invD + 0;
+      out.sunDirLocal[2] = dz * invD + 0;
+    } else {
+      out.sunDirLocal[0] = 0;
+      out.sunDirLocal[1] = 0;
+      out.sunDirLocal[2] = 1;
+    }
+
+    const sunVisible = clamp(
+      mirrorOpen * cond * globalFlicker * smoothstep(0, 0.15, out.sunDirLocal[2]),
+      0,
+      1,
+    );
+    const skyLight =
+      NIGHT_SKY_FLOOR +
+      (1 - NIGHT_SKY_FLOOR) *
+        clamp(
+          0.78 * sunVisible + 0.22 * smoothstep(-0.45, 0.25, dayWave) * cond * globalFlicker,
+          0,
+          1,
+        );
+
     out.sunVisible = sunVisible;
     out.skyLight = skyLight;
     return out;
@@ -469,10 +669,55 @@ export function artificialPackUniforms(
   out[3] = NIGHT_SKY_FLOOR;
 
   // light[1]: primary artificial parameters
-  out[4] = art.kind === 'track-sun' ? 1 : 0;
+  const artCode = ART_KIND_CODE[art.kind] ?? 0;
+  out[4] = artCode;
   out[5] = dayPhase;
   out[6] = cond;
-  out[7] = art.kind === 'track-sun' ? TRACK_SUN_RADIUS_OVER_R : 0;
+
+  if (art.kind === 'linear-strips') {
+    const gap = clamp(safeFinite(art.midbandGapNorm ?? 0, 0), 0, 0.8);
+    const trenchPairs = Math.max(1, Math.min(6, Math.round((art.trenchCount ?? 6) / 2)));
+    const halfW = clamp(safeFinite(art.stripHalfWidthRad ?? 0.018, 0.018), 0.004, 0.15);
+    const cycleCode = art.cycleMode === 'steady' ? 2 : art.cycleMode === 'diurnal' ? 1 : 0;
+    const phaseRad = safeFinite(art.stripPhaseRad ?? 0, 0);
+    out[7] = gap;
+    out[8] = globalFlicker;
+    out[9] = trenchPairs;
+    out[10] = halfW;
+    out[11] = cycleCode;
+    out[12] = dimGain;
+    out[13] = seedFrac;
+    out[14] = phaseRad;
+    out[15] = 0;
+    return;
+  }
+
+  if (art.kind === 'mirrors') {
+    const strips = Math.max(1, Math.min(6, Math.round(art.stripCount ?? 3)));
+    const winFrac = clamp(safeFinite(art.windowFraction ?? 0.5, 0.5), 0, 0.7);
+    const phaseRad = safeFinite(art.stripPhaseRad ?? 0, 0);
+    const sunSign = art.sunwardSign === -1 ? -1 : 1;
+    const tiltMin = clamp(safeFinite(art.tiltRangeRad?.[0] ?? 0.55, 0.55), 0.15, 1.35);
+    const tiltMax = clamp(safeFinite(art.tiltRangeRad?.[1] ?? 0.95, 0.95), tiltMin, 1.42);
+    const mirLen = clamp(safeFinite(art.mirrorLengthOverW ?? 1, 1), 0.25, 2);
+    out[7] = strips;
+    out[8] = globalFlicker;
+    out[9] = winFrac;
+    out[10] = phaseRad;
+    out[11] = sunSign;
+    out[12] = tiltMin;
+    out[13] = tiltMax;
+    out[14] = mirLen;
+    out[15] = seedFrac;
+    return;
+  }
+
+  out[7] =
+    art.kind === 'track-sun'
+      ? TRACK_SUN_RADIUS_OVER_R
+      : art.kind === 'axial-rod'
+        ? AXIAL_ROD_END_NORM
+        : 0;
 
   // light[2]: deterministic flicker + exact 24-bit segment masks
   out[8] = globalFlicker;

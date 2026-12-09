@@ -173,34 +173,36 @@ export function lightAtBatchInto(
         }
       } else if (light.kind === 'artificial' && light.artificial) {
         const art = light.artificial;
-        const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
-        const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
-        const isTrackSun = art.kind === 'track-sun' ? 1 : 0;
-        const s32 = seedHash32(spec.seed) | 0;
-        for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
-          const chunk = Math.min(LIGHT_WASM_MAX_BATCH, n - start);
-          for (let j = 0; j < chunk; j++) {
-            const idx = start + j;
-            rt.sNormIn[j] = normS(safeAbsS[idx] as number, circ);
-            rt.uIn[j] = safeFinite(safeUArr[idx] as number, 0);
+        if (art.kind === 'axis-line' || art.kind === 'track-sun') {
+          const cond = Number.isFinite(art.condition) ? clamp(art.condition, 0, 1) : 0;
+          const dayPhase = safeDayFrac(safeTimeS, art.dayLengthS, art.phase);
+          const isTrackSun = art.kind === 'track-sun' ? 1 : 0;
+          const s32 = seedHash32(spec.seed) | 0;
+          for (let start = 0; start < n; start += LIGHT_WASM_MAX_BATCH) {
+            const chunk = Math.min(LIGHT_WASM_MAX_BATCH, n - start);
+            for (let j = 0; j < chunk; j++) {
+              const idx = start + j;
+              rt.sNormIn[j] = normS(safeAbsS[idx] as number, circ);
+              rt.uIn[j] = safeFinite(safeUArr[idx] as number, 0);
+            }
+            rt.exports.evalArtificialBatch(
+              chunk,
+              s32,
+              cond,
+              repairedMask | 0,
+              isTrackSun,
+              dayPhase,
+              safeTimeS,
+              radiusM,
+            );
+            outDirX.set(rt.outDirX.subarray(0, chunk), start);
+            outDirY.set(rt.outDirY.subarray(0, chunk), start);
+            outDirZ.set(rt.outDirZ.subarray(0, chunk), start);
+            outSunVis.set(rt.outSunVis.subarray(0, chunk), start);
+            outSkyLight.set(rt.outSkyLight.subarray(0, chunk), start);
           }
-          rt.exports.evalArtificialBatch(
-            chunk,
-            s32,
-            cond,
-            repairedMask | 0,
-            isTrackSun,
-            dayPhase,
-            safeTimeS,
-            radiusM,
-          );
-          outDirX.set(rt.outDirX.subarray(0, chunk), start);
-          outDirY.set(rt.outDirY.subarray(0, chunk), start);
-          outDirZ.set(rt.outDirZ.subarray(0, chunk), start);
-          outSunVis.set(rt.outSunVis.subarray(0, chunk), start);
-          outSkyLight.set(rt.outSkyLight.subarray(0, chunk), start);
+          return;
         }
-        return;
       }
     } catch {
       // Fall through cleanly to pure TypeScript evaluation on any WASM trap.

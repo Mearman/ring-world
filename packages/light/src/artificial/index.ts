@@ -1,7 +1,9 @@
 export {
+  ART_KIND_CODE,
   ARTIFICIAL_SEGMENTS,
   type ArtificialFlicker,
   type ArtificialSegmentMasks,
+  AXIAL_ROD_END_NORM,
   AXIS_CYCLE_HI,
   AXIS_CYCLE_LO,
   artificialDayFractionAt,
@@ -15,6 +17,8 @@ export {
   artificialSegmentMasks,
   artificialSegmentMasksInto,
   artificialTimeForDayFraction,
+  MIRROR_CYCLE_HI,
+  MIRROR_CYCLE_LO,
   seedHash32,
   TRACK_BEAM_HI,
   TRACK_BEAM_LO,

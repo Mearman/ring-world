@@ -310,6 +310,7 @@ export function evalArtificialLightWasmInto(
   if (!rt) return false;
 
   const art = spec.light.artificial;
+  if (art.kind !== 'axis-line' && art.kind !== 'track-sun') return false;
   const radiusM = safeRadiusM(spec.radiusM);
   const safeU = safeFinite(u, 0);
   const safeTimeS = Number.isFinite(timeS) ? timeS : 0;

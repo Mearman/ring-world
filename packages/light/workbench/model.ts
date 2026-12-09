@@ -18,7 +18,16 @@ import {
   spectacleDayFraction,
 } from '../src/index.ts';
 
-export const RING_PRESET_ORDER = ['small', 'bishop', 'tuned', 'orbital', 'great'] as const;
+export const RING_PRESET_ORDER = [
+  'oneill',
+  'colony-closed',
+  'rama',
+  'small',
+  'bishop',
+  'tuned',
+  'orbital',
+  'great',
+] as const;
 
 export const SOLAR_CONSTANT_WM2 = 1361;
 const ARCH_ALBEDO_REFLECTANCE = 0.28;
