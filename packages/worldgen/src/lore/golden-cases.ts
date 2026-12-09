@@ -1,5 +1,6 @@
 // Shared lore golden cases: history events, 24 calligraphic glyphs, and site inscriptions
 // across all 5 ring presets, fingerprinted so Node and Chromium agree bit for bit.
+import { isEnclosedShell } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
@@ -24,6 +25,7 @@ export function goldenLoreCases(): GoldenLoreData {
 
   for (const name of Object.keys(presets).sort()) {
     const spec = ringSpecFromName(`golden-${name}`, presets[name]).spec;
+    if (isEnclosedShell(spec)) continue;
     const ctx = ringContext(spec);
     const history = generateRingHistory(spec);
     const glyphList = LORE_CONCEPT_IDS.map((c) => history.glyphs[c]);

@@ -198,6 +198,7 @@ describe('weather fields', () => {
   it('increases cloud cover and inward katabatic flow near both rim walls', () => {
     for (const [name, overrides] of Object.entries(presets)) {
       const ctx = ctxFor(`weather-rim-${name}`, overrides);
+      if (ctx.isEnclosed) continue;
       const scaleH = 8500 / ctx.spec.gravityG;
       // Probe within 8 * H of the rim wall across all ring widths (from bishop to great).
       const rimU = ctx.halfWidthM - Math.min(ctx.halfWidthM * 0.05, 2 * scaleH);

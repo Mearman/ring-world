@@ -9,12 +9,17 @@ import {
 import {
   CIRC_QUANTUM_M,
   floorMod,
+  hasWindowStrips,
+  isEnclosedShell,
   type MaterialId,
+  MIN_CIRC_QUANTUM_M,
   type RingKey,
+  type RingShell,
   type RingSpec,
+  shellOf,
   TILE_BASE_M,
 } from '@arcward/core';
-import { dcos } from '@arcward/detmath';
+import { clamp, dcos } from '@arcward/detmath';
 import { fbm2, type Octaves } from '@arcward/noise';
 import { ringKey } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
@@ -124,6 +129,13 @@ export interface RingContext {
   readonly invTilesAround0: number;
   readonly halfWidthM: number;
   readonly invHalfWidthM: number;
+  readonly shell: RingShell;
+  readonly isEnclosed: boolean;
+  readonly hasWindowStrips: boolean;
+  readonly reliefScale: number;
+  readonly isAnnularSea: boolean;
+  /** True when any shell transform (enclosed rims, window strips, annular-sea, or reliefScale != 1) is active. */
+  readonly hasShellTransforms: boolean;
 
   // Layer 1: Builder layout (ocean and land bands).
   readonly builderPeriodS: number;
@@ -400,8 +412,11 @@ export function ringContext(spec: RingSpec): RingContext {
   if (typeof spec.gen !== 'string' || spec.gen.length === 0) {
     throw new RangeError('ringContext: spec.gen must be a non-empty string');
   }
+  const shell = shellOf(spec);
+  const isEnclosed = isEnclosedShell(spec);
+  const quantumM = isEnclosed ? MIN_CIRC_QUANTUM_M : CIRC_QUANTUM_M;
   const c = spec.circumferenceM;
-  const quanta = c / CIRC_QUANTUM_M;
+  const quanta = c / quantumM;
   const tilesAround0 = c / TILE_BASE_M;
   if (
     !Number.isFinite(c) ||
@@ -410,7 +425,7 @@ export function ringContext(spec: RingSpec): RingContext {
     !Number.isSafeInteger(tilesAround0)
   ) {
     throw new RangeError(
-      `ringContext: circumference ${c} m must be a positive safe-integer multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
+      `ringContext: circumference ${c} m must be a positive safe-integer multiple of ${isEnclosed ? 'MIN_CIRC_QUANTUM_M' : 'CIRC_QUANTUM_M'} (${quantumM})`,
     );
   }
   if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
@@ -477,14 +492,41 @@ export function ringContext(spec: RingSpec): RingContext {
   const mat = resolveMaterialIds();
   const prov = buildProvinceTable(mat.maxId);
 
+  const hasWindows = hasWindowStrips(shell);
+  const reliefScale = Number.isFinite(shell.reliefScale) ? clamp(shell.reliefScale, 0.05, 1) : 1;
+  const isAnnularSea = shell.macroLayout === 'annular-sea';
+  const hasShellTransforms = isEnclosed || hasWindows || isAnnularSea || reliefScale !== 1;
+
   // Analytical height bounds for raycastGround sky-skipping and range checks.
   const maxBuilderRaw = 1 + builderBandAmp;
   const minBuilderRaw = -1 - builderBandAmp;
   const maxMacroH = (maxBuilderRaw - builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
   const minMacroH = (minBuilderRaw - builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
-  const maxRimH = 3200; // rimT = 1, clamped builderVal = 1 -> 2600 + 600
-  const maxPossibleHeightM = maxMacroH + maxRimH + prov.maxAmp + prov.maxTerraceDisp + 1;
-  const minPossibleHeightM = minMacroH - prov.maxAmp - prov.maxTerraceDisp - 1;
+  let maxProvinceAmplitudeM = prov.maxAmp;
+  let maxTerraceDisplacementM = prov.maxTerraceDisp;
+  let maxPossibleHeightM: number;
+  let minPossibleHeightM: number;
+  if (!hasShellTransforms) {
+    const maxRimH = 3200; // rimT = 1, clamped builderVal = 1 -> 2600 + 600
+    maxPossibleHeightM = maxMacroH + maxRimH + prov.maxAmp + prov.maxTerraceDisp + 1;
+    minPossibleHeightM = minMacroH - prov.maxAmp - prov.maxTerraceDisp - 1;
+  } else {
+    const scaledMaxAmp = prov.maxAmp * reliefScale;
+    const scaledMaxTerrace = prov.maxTerraceDisp * reliefScale;
+    const maxRimH = isEnclosed ? 0 : 3200 * reliefScale;
+    maxProvinceAmplitudeM = scaledMaxAmp;
+    maxTerraceDisplacementM = scaledMaxTerrace;
+    maxPossibleHeightM = maxMacroH * reliefScale + maxRimH + scaledMaxAmp + scaledMaxTerrace + 1;
+    minPossibleHeightM = minMacroH * reliefScale - scaledMaxAmp - scaledMaxTerrace - 1;
+    if (isAnnularSea) {
+      maxPossibleHeightM = Math.max(maxPossibleHeightM, 650 + scaledMaxAmp + 1);
+      minPossibleHeightM = Math.min(minPossibleHeightM, -200 - scaledMaxAmp - 1);
+    }
+    if (hasWindows) {
+      maxPossibleHeightM = Math.max(maxPossibleHeightM, 1);
+      minPossibleHeightM = Math.min(minPossibleHeightM, 0);
+    }
+  }
 
   const foundationBandM =
     spec.condition === 'wrecked'
@@ -503,6 +545,12 @@ export function ringContext(spec: RingSpec): RingContext {
     invTilesAround0: 1 / tilesAround0,
     halfWidthM,
     invHalfWidthM,
+    shell,
+    isEnclosed,
+    hasWindowStrips: hasWindows,
+    reliefScale,
+    isAnnularSea,
+    hasShellTransforms,
     builderPeriodS,
     builderSeed,
     builderSkew,
@@ -514,8 +562,8 @@ export function ringContext(spec: RingSpec): RingContext {
     provinceSeed,
     provinceStyles: prov.entries,
     provinceCdf: prov.cdf,
-    maxProvinceAmplitudeM: prov.maxAmp,
-    maxTerraceDisplacementM: prov.maxTerraceDisp,
+    maxProvinceAmplitudeM,
+    maxTerraceDisplacementM,
     localPeriodS,
     fbmSeed,
     ridgedSeed,

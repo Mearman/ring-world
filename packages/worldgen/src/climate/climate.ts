@@ -6,13 +6,8 @@ import { floorMod } from '@arcward/core';
 import { clamp, dexp, smoothstep } from '@arcward/detmath';
 import { fbm2, type Octaves } from '@arcward/noise';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
-import {
-  BUILDER_HEIGHT_SCALE_M,
-  evalBuilderRaw,
-  PROVINCE_U_CELLS,
-  type RingContext,
-} from '../context/ring-context.ts';
-import { evalRimHeight } from '../terrain/layers.ts';
+import { PROVINCE_U_CELLS, type RingContext } from '../context/ring-context.ts';
+import { evalCoarseHeightAt } from '../terrain/layers.ts';
 import {
   markActiveClimateGridWasm,
   tryBuildClimateGridWasm,
@@ -90,18 +85,8 @@ export interface RingClimate {
 const climates = new WeakMap<RingContext, RingClimate>();
 
 /** Coarse ground height (builder layout plus rim spill, no local terrain), metres. */
-function coarseHeightAt(ctx: RingContext, sNorm: number, uNorm: number, uAbs: number): number {
-  const raw = evalBuilderRaw(
-    ctx.builderSeed,
-    ctx.builderPeriodS,
-    ctx.builderSkew,
-    ctx.builderBandPhase,
-    ctx.builderBandAmp,
-    ctx.builderOctaves,
-    sNorm,
-    uNorm,
-  );
-  return (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M + evalRimHeight(uAbs, raw);
+function coarseHeightAt(ctx: RingContext, sNorm: number, uNorm: number, _uAbs: number): number {
+  return evalCoarseHeightAt(ctx, sNorm, uNorm);
 }
 
 /** Mean sea-level temperature: a seeded offset around the builders' target, less for dim light. */

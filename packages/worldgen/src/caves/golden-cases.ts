@@ -1,5 +1,5 @@
 // Deterministic golden fingerprints for `worldgen-caves` across all 5 ring classes.
-import { GEN_VERSION } from '@arcward/core';
+import { GEN_VERSION, isEnclosedShell } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
@@ -52,6 +52,7 @@ export function computeCaveGoldenReport(): GoldenCavesData {
 
   for (const presetName of Object.keys(presets).sort()) {
     const { spec } = ringSpecFromName(`golden-caves-${presetName}`, presets[presetName]);
+    if (isEnclosedShell(spec)) continue;
     const ctx = ringContext(spec);
     const kinds = new Set<string>();
     const themes = new Set<string>();

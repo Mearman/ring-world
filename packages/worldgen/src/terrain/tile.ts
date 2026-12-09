@@ -3,6 +3,7 @@
 import {
   floorMod,
   quantiseWaterFlow,
+  stripInfoAt,
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
   TILE_MATERIAL_SAMPLES,
@@ -22,6 +23,7 @@ import {
   evalCoarseBaseAtHoisted,
   evalRimScale,
   GULLY_MIN_OCTAVES,
+  isTrenchPoint,
   octavesForLevel,
   snowLineForUAbs,
 } from './layers.ts';
@@ -32,6 +34,7 @@ import { classifyTileMaterialsWasm, fillTileBaseHeightsWasm } from './wasm/runti
 const colTs0 = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colS = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colSAbs = new Float64Array(TILE_HEIGHT_SAMPLES);
+const colSNorm = new Float64Array(TILE_HEIGHT_SAMPLES);
 const colXB = new Float64Array(TILE_HEIGHT_SAMPLES);
 const rowBuilder = { yB: 0, bands: 0 };
 const tileSet = createCarveSet();
@@ -66,11 +69,12 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
 
   const step = 1 << level; // Sample spacing in metres (1 at L0, 4096 at L12).
   const octaveEnd = octavesForLevel(level);
-  const coarseOnly = octaveEnd <= 0;
+  const coarseOnly = octaveEnd <= 0 && !ctx.hasShellTransforms;
   const tilesAround0 = ctx.tilesAround0;
   if (
     !Number.isFinite(tilesAround0) ||
     tilesAround0 < step ||
+    !Number.isSafeInteger(tilesAround0 / step) ||
     !Number.isFinite(ctx.invTilesAround0) ||
     !(ctx.invTilesAround0 > 0) ||
     !Number.isFinite(ctx.invHalfWidthM) ||
@@ -84,10 +88,11 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
   // Wrap `ts` modulo the level tile count before multiplying by `step` so large safe-integer
   // indices never overflow MAX_SAFE_INTEGER on `ts * step` or `baseTs0 + carry` (#899).
   const wrappedTs = floorMod(ts, tilesAround0 / step);
-  const baseTs0 = wrappedTs * step; // Exact integer in [0, tilesAround0) since tilesAround0 is a multiple of 2^12.
+  const baseTs0 = wrappedTs * step; // Exact integer in [0, tilesAround0) when tilesAround0 is divisible by step.
 
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;
+  const needColSNorm = (coarseOnly && !useWasm) || ctx.hasWindowStrips || ctx.isAnnularSea;
   for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
     const offsetM = (col - 1) * step;
     const carry = Math.floor(offsetM / TILE_BASE_M);
@@ -96,10 +101,13 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
     colTs0[col] = ts0c;
     colS[col] = sc;
     colSAbs[col] = ts0c * TILE_BASE_M + sc;
-    if (coarseOnly && !useWasm) {
+    if (needColSNorm) {
       let sNorm = (ts0c + sc * INV_TILE_BASE) * invTilesAround0;
       if (sNorm >= 1) sNorm = 0;
-      colXB[col] = sNorm * builderPeriodS;
+      colSNorm[col] = sNorm;
+      if (coarseOnly && !useWasm) {
+        colXB[col] = sNorm * builderPeriodS;
+      }
     }
   }
 
@@ -206,10 +214,14 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
     !classifyTileMaterialsWasm(ctx, heights, waterSurface, anyWater, baseTuVert, step, material)
   ) {
     const invTwoStep = 0.5 / step;
+    const foundationId = ctx.materialIds.foundation;
+    const checkWindows = ctx.hasWindowStrips;
+    const checkTrench = ctx.isAnnularSea;
     for (let vy = 0; vy < TILE_MATERIAL_SAMPLES; vy++) {
       const row = vy + 1;
       const u = (baseTuVert + vy) * step;
-      const uAbs = Math.abs(u * invHalfW);
+      const uNorm = u * invHalfW;
+      const uAbs = Math.abs(uNorm);
       const snowLineM = snowLineForUAbs(uAbs);
       const hRow = row * TILE_HEIGHT_SAMPLES;
       const hPrev = (row - 1) * TILE_HEIGHT_SAMPLES;
@@ -217,6 +229,14 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
       const mRow = vy * TILE_MATERIAL_SAMPLES;
       for (let vx = 0; vx < TILE_MATERIAL_SAMPLES; vx++) {
         const col = vx + 1;
+        const sNorm = colSNorm[col] as number;
+        if (
+          (checkWindows && stripInfoAt(sNorm, ctx.shell).zone === 'window') ||
+          (checkTrench && isTrenchPoint(ctx, sNorm, uNorm) > 0.5)
+        ) {
+          material[mRow + vx] = foundationId;
+          continue;
+        }
         const hCenter = heights[hRow + col] as number;
         const dhds =
           ((heights[hRow + col + 1] as number) - (heights[hRow + col - 1] as number)) * invTwoStep;

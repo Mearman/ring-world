@@ -1,4 +1,5 @@
 // Shared transit golden cases across all ring presets so Node and Chromium agree bit for bit.
+import { isEnclosedShell } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
@@ -22,7 +23,9 @@ const enc = new TextEncoder();
 export function goldenTransitCases(): GoldenTransitData {
   const out: Record<string, GoldenTransitPreset> = {};
   for (const name of Object.keys(presets).sort()) {
-    const ctx = ringContext(ringSpecFromName(`golden-transit-${name}`, presets[name]).spec);
+    const { spec } = ringSpecFromName(`golden-transit-${name}`, presets[name]);
+    if (isEnclosedShell(spec)) continue;
+    const ctx = ringContext(spec);
     const layout = getTransitLayout(ctx);
 
     const sampledStations = [];

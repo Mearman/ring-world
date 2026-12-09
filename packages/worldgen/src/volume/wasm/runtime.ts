@@ -321,6 +321,7 @@ export function getVolumeKernelRuntime(): VolumeKernelRuntime | null {
 
 function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
   if (!ctx?.provinceStyles || !ctx.provinceCdf || !ctx.builderOctaves) return false;
+  if (ctx.hasShellTransforms) return false;
   if (rt.lastCtxRef === ctx && rt.lastRingKey === ctx.ringKey) return true;
   const styleCount = ctx.provinceStyles.length;
   if (styleCount <= 0 || styleCount > MAX_PROVINCE_STYLES || ctx.provinceCdf.length < styleCount) {

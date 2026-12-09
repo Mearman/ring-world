@@ -186,6 +186,7 @@ export function isOverviewWasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||

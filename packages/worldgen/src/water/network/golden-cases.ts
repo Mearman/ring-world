@@ -1,6 +1,6 @@
 // Golden water networks: three ring names per ring class, one land province each. The
 // packed bytes must be the same in Node and Chromium (plan section 3).
-import { GEN_VERSION } from '@arcward/core';
+import { GEN_VERSION, isEnclosedShell } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../../context/ring-context.ts';
@@ -27,6 +27,7 @@ export function goldenProvince(name: string, preset: string): { key: string; id:
 export function goldenWaterCases(): GoldenWaterData {
   const rings: GoldenWaterData['rings'] = {};
   for (const preset of Object.keys(presets).sort()) {
+    if (isEnclosedShell(ringSpecFromName(GOLDEN_RING_NAMES[0], presets[preset]).spec)) continue;
     for (const name of GOLDEN_RING_NAMES) {
       const { spec } = ringSpecFromName(name, presets[preset]);
       const ctx = ringContext(spec);

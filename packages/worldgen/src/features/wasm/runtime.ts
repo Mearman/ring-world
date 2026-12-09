@@ -103,6 +103,7 @@ interface SharedKernelTables {
 }
 
 function populateRingTables(tables: SharedKernelTables, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||
@@ -312,6 +313,7 @@ function getProbeRuntime(): ProbeKernelRuntime | null {
 }
 
 function ensureProbeScalars(rt: ProbeKernelRuntime, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   const spec = ctx.spec;
   if (
     !Number.isFinite(spec.circumferenceM) ||

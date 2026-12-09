@@ -5,18 +5,12 @@
 // ring-scale drainage graph: every province drains to its lowest neighbour, or is a sea, or
 // is a closed basin. Everything here is a pure function of the RingContext; results are
 // memoised per context because a crossing's discharge depends on everything upstream of it.
-import { floorMod } from '@arcward/core';
+import { floorMod, stripInfoAt } from '@arcward/core';
 import { clamp, dsqrt } from '@arcward/detmath';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import { climateInto, createClimateSample } from '../../climate/climate.ts';
-import {
-  BUILDER_HEIGHT_SCALE_M,
-  evalBuilderRaw,
-  PROVINCE_U_CELLS,
-  type RingContext,
-  SEA_LEVEL_M,
-} from '../../context/ring-context.ts';
-import { evalRimHeight } from '../../terrain/layers.ts';
+import { PROVINCE_U_CELLS, type RingContext, SEA_LEVEL_M } from '../../context/ring-context.ts';
+import { evalCoarseHeightAt } from '../../terrain/layers.ts';
 import { nearestCellWasm, neighboursOfWasm, onlyPairNearestWasm } from './wasm/index.ts';
 
 const climateScratch = createClimateSample();
@@ -133,18 +127,7 @@ export function provinceIdAt(ctx: RingContext, ts0: number, s: number, u: number
 export function coarseHeightAtUnits(ctx: RingContext, x: number, y: number): number {
   const sNorm = floorMod(x / ctx.provincePeriodS, 1);
   const uNorm = clamp(y / (PROVINCE_U_CELLS * 0.5), -1, 1);
-  const raw = evalBuilderRaw(
-    ctx.builderSeed,
-    ctx.builderPeriodS,
-    ctx.builderSkew,
-    ctx.builderBandPhase,
-    ctx.builderBandAmp,
-    ctx.builderOctaves,
-    sNorm >= 1 ? 0 : sNorm,
-    uNorm,
-  );
-  const uAbs = uNorm < 0 ? -uNorm : uNorm;
-  return (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M + evalRimHeight(uAbs, raw);
+  return evalCoarseHeightAt(ctx, sNorm >= 1 ? 0 : sNorm, uNorm);
 }
 
 /** Rainfall, mm a year, below which a province is dry (rivers dry most of the time). */
@@ -430,7 +413,7 @@ export function provinceNode(ctx: RingContext, id: number): ProvinceNode {
   const side: -1 | 1 = y < 0 ? -1 : 1;
   const rimY = side * (PROVINCE_U_CELLS * 0.5) * (1 - 1e-9);
   nearestCell(ctx, x, rimY);
-  if (nearest.cx === cellS && nearest.cy === cellU) {
+  if (!ctx.isEnclosed && nearest.cx === cellS && nearest.cy === cellU) {
     const chance = RIM_CASCADE_CHANCE[ctx.spec.condition] ?? { flowing: 0.4, dry: 0 };
     const r = toUnit(hash2(g.netSeed, id, 0x5249_4d00));
     if (r < chance.flowing) cascade = 1;
@@ -445,7 +428,10 @@ export function provinceNode(ctx: RingContext, id: number): ProvinceNode {
 
   const neighbours = neighboursOf(ctx, id);
   let down = -1;
-  if (!sea) {
+  const onWindowDeck =
+    ctx.hasWindowStrips &&
+    stripInfoAt(floorMod(x / ctx.provincePeriodS, 1), ctx.shell).zone === 'window';
+  if (!sea && !onWindowDeck) {
     // Among the lower neighbours, the one whose shared border is lowest on the ground.
     let best = Number.POSITIVE_INFINITY;
     for (const nb of neighbours) {

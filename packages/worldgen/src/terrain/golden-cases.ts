@@ -1,6 +1,7 @@
 // Shared golden test cases for @arcward/worldgen (20 tiles per preset, task step 2).
 import {
   GEN_VERSION,
+  isEnclosedShell,
   TILE_HEIGHT_SAMPLES,
   TILE_LEVELS,
   TILE_MATERIAL_SAMPLES,
@@ -97,6 +98,7 @@ export function goldenTerrainCases(): GoldenTerrainData {
   const out: Record<string, GoldenTileEntry[]> = {};
   for (const presetName of Object.keys(presets).sort()) {
     const { spec } = ringSpecFromName(`golden-${presetName}`, presets[presetName]);
+    if (isEnclosedShell(spec)) continue;
     const ctx = ringContext(spec);
     const keys = goldenKeysForRing(presetName, spec.circumferenceM, spec.widthM);
     out[presetName] = keys.map((k) => {

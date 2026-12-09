@@ -15,7 +15,7 @@
 //
 // Two ways in, with identical results: a single place (`carvePoint`, with a cache of the
 // last 64 m block) and a region (`gatherRegion` + `carveInSet`) for tiles.
-import { floorMod, WATER_KIND_IDS } from '@arcward/core';
+import { floorMod, stripInfoAt, WATER_KIND_IDS } from '@arcward/core';
 import { lerp, smoothstep } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import type { RingContext } from '../../context/ring-context.ts';
@@ -124,6 +124,7 @@ export function gatherRegion(
   set.ctx = ctx && typeof ctx === 'object' ? ctx : null;
   set.provinces.length = 0;
   set.fineGrid = null;
+  if (ctx.isAnnularSea) return;
   if (
     set.ctx === null ||
     !ctx.spec ||
@@ -616,6 +617,37 @@ export function carveInSet(
     return base;
   }
   const C = ctx.spec.circumferenceM;
+  if (ctx.isAnnularSea) {
+    if (info) {
+      if (base < ctx.waterLevelM) {
+        info.kind = WATER_KIND_IDS.sea;
+        info.surfaceM = ctx.waterLevelM;
+      } else {
+        info.kind = WATER_KIND_IDS.none;
+        info.surfaceM = Number.NaN;
+      }
+      info.flowS = 0;
+      info.flowU = 0;
+    }
+    return base;
+  }
+  let sillLandBlend = 1;
+  if (ctx.hasWindowStrips) {
+    const sNorm = floorMod(sAbs, C) / C;
+    const strip = stripInfoAt(sNorm, ctx.shell);
+    if (strip.zone === 'window') {
+      if (info) {
+        info.kind = WATER_KIND_IDS.none;
+        info.surfaceM = Number.NaN;
+        info.flowS = 0;
+        info.flowU = 0;
+      }
+      return base;
+    }
+    if (strip.zone === 'sill') {
+      sillLandBlend = strip.landBlend;
+    }
+  }
   const provinces = set.provinces;
   const np = provinces.length;
   const fg = set.fineGrid;
@@ -863,6 +895,9 @@ export function carveInSet(
     }
     if (cut > 0 || raise > 0) out = b - cut + raise;
   }
+  if (sillLandBlend < 1) {
+    out = base + (out - base) * sillLandBlend;
+  }
 
   const wb = cw.wetBlock;
   cw.wetBlock = null;
@@ -871,6 +906,7 @@ export function carveInSet(
     info.surfaceM = Number.NaN;
     info.flowS = 0;
     info.flowU = 0;
+    if (sillLandBlend < 0.5) return out;
     const still = out < lakeWetLevel || out < ctx.waterLevelM;
     if (cw.wetSeg >= 0 && wb !== null && !(cw.wetFaded && still)) {
       const S = lerp(wb.sa[cw.wetSeg] as number, wb.sb[cw.wetSeg] as number, cw.wetT);

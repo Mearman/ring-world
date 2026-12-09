@@ -1,5 +1,6 @@
 // Shared climate golden cases: the rain grid and 32 samples per preset, fingerprinted, so
 // Node and Chromium (and every later change) agree bit for bit.
+import { isEnclosedShell } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64, Pcg32, seedFromName } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
@@ -14,7 +15,9 @@ const SAMPLES = 32;
 export function goldenClimateCases(): GoldenClimateData {
   const out: GoldenClimateData = { presets: {} };
   for (const name of Object.keys(presets).sort()) {
-    const ctx = ringContext(ringSpecFromName(`golden-${name}`, presets[name]).spec);
+    const { spec } = ringSpecFromName(`golden-${name}`, presets[name]);
+    if (isEnclosedShell(spec)) continue;
+    const ctx = ringContext(spec);
     const g = ringClimate(ctx);
     const grid = new Uint8Array(g.rain.buffer.slice(0));
     const vals = new Float64Array(SAMPLES * 3);

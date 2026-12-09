@@ -187,6 +187,7 @@ function getRuntime(): FaunaPlaceKernelRuntime | null {
 }
 
 function ensureRingTables(rt: FaunaPlaceKernelRuntime, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||

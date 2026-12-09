@@ -184,6 +184,7 @@ export function isTerrainScalarWasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: ScalarKernelRuntime, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   if (rt.lastCtx === ctx) return true;
   if (
     !ctx ||

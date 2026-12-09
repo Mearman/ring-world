@@ -1741,9 +1741,9 @@ export function evalCellTerrainProb(
   const interiorS = nS >= 1 && nS < TILE_BASE_M - 1;
   const sAbs = nTs0 * TILE_BASE_M + nS;
   let singleStyle = bounds ? bounds.singleStyle : -1;
-  let useSingle = singleStyle >= 0;
+  let useSingle = !ctx.hasShellTransforms && singleStyle >= 0;
   const useActive = Boolean(bounds?.activeExact);
-  const wasm = kernel ?? null;
+  const wasm = ctx.hasShellTransforms ? null : (kernel ?? null);
 
   let spAmp = 0;
   let spRidgeW = 0;
@@ -1766,7 +1766,7 @@ export function evalCellTerrainProb(
   // margin from the blend zone) to the single-province fast path so dx/dy skip Voronoi evals
   // and non-ridged provinces skip the 12 ridged noise octaves.
   let centerBlendReady = false;
-  if (!useSingle && useActive && bounds) {
+  if (!ctx.hasShellTransforms && !useSingle && useActive && bounds) {
     const candSingle = evalActiveProvinceInto(
       bounds,
       sNorm * ctx.provincePeriodS,

@@ -4,10 +4,11 @@ import {
   type CoarseSample,
   floorMod,
   type MaterialId,
+  stripInfoAt,
   TILE_BASE_M,
   TILE_LEVELS,
 } from '@arcward/core';
-import { clamp, dhypot, dsin, smoothstep } from '@arcward/detmath';
+import { clamp, dhypot, dsin, lerp, smoothstep } from '@arcward/detmath';
 import { fbm2, ridged2 } from '@arcward/noise';
 import {
   BUILDER_HEIGHT_SCALE_M,
@@ -157,6 +158,123 @@ export function evalRimHeight(uAbs: number, builderRaw: number): number {
   return scale * (RIM_BASE_HEIGHT_M + RIM_MOD_HEIGHT_M * clamped);
 }
 
+/** Structural glazed window-strip deck height above datum (always above 0 m sea level). */
+export const WINDOW_DECK_HEIGHT_M = 0.5;
+
+/** Rim blend weight aware of enclosure (`0` on enclosed cylinders). */
+export function evalRimScaleFor(ctx: RingContext, uAbs: number): number {
+  return ctx.isEnclosed ? 0 : evalRimScale(uAbs);
+}
+
+/** Rim spill height aware of enclosure (`0` on enclosed cylinders). */
+export function evalRimHeightFor(ctx: RingContext, uAbs: number, builderRaw: number): number {
+  return ctx.isEnclosed ? 0 : evalRimHeight(uAbs, builderRaw);
+}
+
+/** Smooth 0..1 mask inside longitudinal wall light trenches for `linear-strips` cylinders. */
+export function isTrenchPoint(ctx: RingContext, sNorm: number, uNorm: number): number {
+  if (ctx.spec.light.kind !== 'artificial' || ctx.spec.light.artificial.kind !== 'linear-strips') {
+    return 0;
+  }
+  const art = ctx.spec.light.artificial;
+  const trenchPairs = Math.max(1, Math.min(6, Math.round((art.trenchCount ?? 6) / 2)));
+  const rawGap = art.midbandGapNorm;
+  const gapHalf = clamp(rawGap !== undefined && Number.isFinite(rawGap) ? rawGap : 0, 0, 0.8) * 0.5;
+  const rawPhase = art.stripPhaseRad;
+  const phaseRad = rawPhase !== undefined && Number.isFinite(rawPhase) ? rawPhase : 0;
+  const rawHalfW = art.stripHalfWidthRad;
+  const halfW = clamp(
+    rawHalfW !== undefined && Number.isFinite(rawHalfW) ? rawHalfW : 0.018,
+    0.004,
+    0.12,
+  );
+
+  const uAbs = uNorm < 0 ? -uNorm : uNorm;
+  const axialMask =
+    smoothstep(gapHalf + 0.005, gapHalf + 0.02, uAbs) * (1 - smoothstep(0.905, 0.925, uAbs));
+  if (axialMask <= 0) return 0;
+
+  const sWrap = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
+  const theta = sWrap * TWO_PI;
+  const period = TWO_PI / trenchPairs;
+  const phi = floorMod(theta - phaseRad + period * 0.5, period) - period * 0.5;
+  const minD = phi < 0 ? -phi : phi;
+  const angMask = 1 - smoothstep(halfW * 0.75, halfW * 1.35, minD);
+  return axialMask * angMask;
+}
+
+function evalAnnularSeaMacroHeight(
+  ctx: RingContext,
+  sNorm: number,
+  uNorm: number,
+  builderRaw: number,
+): number {
+  const art =
+    ctx.spec.light.kind === 'artificial' && ctx.spec.light.artificial.kind === 'linear-strips'
+      ? ctx.spec.light.artificial
+      : null;
+  const seaHalfU =
+    art &&
+    art.midbandGapNorm !== undefined &&
+    Number.isFinite(art.midbandGapNorm) &&
+    art.midbandGapNorm > 0
+      ? clamp(art.midbandGapNorm * 0.5, 0.06, 0.35)
+      : 0.12;
+  const clampedRaw = Number.isFinite(builderRaw) ? clamp(builderRaw, -1, 1) : 0;
+  const northPlain = 45 + clampedRaw * 18;
+  const seaBedBase = -60 + clampedRaw * 12;
+  const southPlain = 500 + clampedRaw * 24;
+
+  // Central island ("New York") around (sNorm = 0.5, uNorm = 0) inside the Cylindrical Sea.
+  const dsRaw = floorMod(sNorm - 0.5 + 0.5, 1) - 0.5;
+  const ds = dsRaw < 0 ? -dsRaw : dsRaw;
+  const du = uNorm < 0 ? -uNorm : uNorm;
+  const islR = dhypot(ds / 0.032, du / (seaHalfU * 0.42));
+  const isl = 1 - smoothstep(0.65, 1.0, islR);
+  const seaBed = lerp(seaBedBase, 22, isl);
+
+  // North plain tapers into sea around +seaHalfU; South plain drops sharply down a 500 m cliff at -seaHalfU.
+  const northMask = smoothstep(seaHalfU - 0.015, seaHalfU + 0.025, uNorm);
+  const southMask = 1 - smoothstep(-seaHalfU - 0.016, -seaHalfU + 0.004, uNorm);
+  const macro = seaBed + northMask * (northPlain - seaBed) + southMask * (southPlain - seaBed);
+  return macro - 16 * isTrenchPoint(ctx, sNorm, uNorm);
+}
+
+/** Coarse height (macro layout, rim/annular-sea, and window-strip sill taper) at normalised `(sNorm, uNorm)`. */
+export function evalCoarseHeightAt(
+  ctx: RingContext,
+  sNorm: number,
+  uNorm: number,
+  builderRaw?: number,
+): number {
+  const sWrap = sNorm >= 0 && sNorm < 1 ? sNorm : floorMod(sNorm, 1);
+  const uAbs = uNorm < 0 ? -uNorm : uNorm;
+  const raw =
+    builderRaw ??
+    evalBuilderRaw(
+      ctx.builderSeed,
+      ctx.builderPeriodS,
+      ctx.builderSkew,
+      ctx.builderBandPhase,
+      ctx.builderBandAmp,
+      ctx.builderOctaves,
+      sWrap,
+      uNorm,
+    );
+  if (!ctx.hasShellTransforms) {
+    return (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M + evalRimHeight(uAbs, raw);
+  }
+  let h = ctx.isAnnularSea
+    ? evalAnnularSeaMacroHeight(ctx, sWrap, uNorm, raw)
+    : (raw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M * ctx.reliefScale +
+      evalRimHeightFor(ctx, uAbs, raw) * ctx.reliefScale;
+  if (ctx.hasWindowStrips) {
+    const strip = stripInfoAt(sWrap, ctx.shell);
+    h = WINDOW_DECK_HEIGHT_M + (h - WINDOW_DECK_HEIGHT_M) * strip.landBlend;
+  }
+  return h;
+}
+
 /** Snowline elevation in metres for a given normalised across-ring distance `|uNorm|` in [0, 1]. */
 export function snowLineForUAbs(uAbs: number): number {
   if (!Number.isFinite(uAbs)) return uAbs === Number.POSITIVE_INFINITY ? 650 : 1100;
@@ -278,68 +396,144 @@ export function evalBaseHeightNormalisedTs(
     sNorm,
     uNorm,
   );
-  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
 
-  // Layer 3: rim spill mountains.
-  const rimH = evalRimHeight(uAbs, builderRaw);
+  if (!ctx.hasShellTransforms) {
+    const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
 
-  // Level 12 (262 km tiles) uses 0 local octaves, matching sampleCoarse directly.
-  if (octaveEnd <= 0) return macroH + rimH;
+    // Layer 3: rim spill mountains.
+    const rimH = evalRimHeight(uAbs, builderRaw);
 
-  // Layer 2: ring-wide jittered-grid provinces with smooth border weights.
+    // Level 12 (262 km tiles) uses 0 local octaves, matching sampleCoarse directly.
+    if (octaveEnd <= 0) return macroH + rimH;
+
+    // Layer 2: ring-wide jittered-grid provinces with smooth border weights.
+    sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
+    const amp = scratchBlend.heightAmplitudeM;
+    const ridgeW = scratchBlend.ridgeWeight;
+
+    // Layer 4: local terrain (fbm + ridged, octaves cut by tile level).
+    let xL = tilePosS * INV_LOCAL_TILES;
+    if (xL >= ctx.localPeriodS) xL = 0;
+    const yL = uSafe * INV_LOCAL_CELL0;
+
+    // Check whether any active province in the blend applies terracing.
+    const styles = ctx.provinceStyles;
+    const count = scratchBlend.count;
+    const weights = scratchBlend.weights;
+    const styleIndices = scratchBlend.styleIndices;
+    let hasTerrace = false;
+    for (let i = 0; i < count; i++) {
+      const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+      if (style && style.terraceStepM > 0) {
+        hasTerrace = true;
+        break;
+      }
+    }
+
+    if (!hasTerrace) {
+      const fbmVal = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, octaveEnd);
+      const ridgedVal =
+        ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, octaveEnd) : 0;
+      return macroH + rimH + amp * ((1 - ridgeW) * fbmVal + ridgeW * ridgedVal);
+    }
+
+    // Apply terracing strictly to the coarse octave-0 base (which every tile level 0..12
+    // evaluates), then add higher octaves linearly so coarse-vs-fine octave additivity
+    // holds exact everywhere without nonlinear distortion.
+    const fbm0 = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1);
+    const ridged0 = ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0;
+    const baseH = macroH + rimH + amp * ((1 - ridgeW) * fbm0 + ridgeW * ridged0);
+
+    let terraceDelta = 0;
+    for (let i = 0; i < count; i++) {
+      const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+      const step = style ? style.terraceStepM : 0;
+      if (step > 0) {
+        const w = weights[i] as number;
+        terraceDelta +=
+          w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+      }
+    }
+
+    if (octaveEnd <= 1) return baseH + terraceDelta;
+
+    const fbmRest = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 1, octaveEnd);
+    const ridgedRest =
+      ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;
+    return baseH + terraceDelta + amp * ((1 - ridgeW) * fbmRest + ridgeW * ridgedRest);
+  }
+
+  if (octaveEnd <= 0) {
+    return evalCoarseHeightAt(ctx, sNorm, uNorm, builderRaw);
+  }
+
+  const baseMacro = ctx.isAnnularSea
+    ? evalAnnularSeaMacroHeight(ctx, sNorm, uNorm, builderRaw)
+    : (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M * ctx.reliefScale +
+      evalRimHeightFor(ctx, uAbs, builderRaw) * ctx.reliefScale;
+
   sampleProvinceInto(ctx, sNorm, uNorm, scratchBlend);
-  const amp = scratchBlend.heightAmplitudeM;
+  const trenchMask = ctx.isAnnularSea ? isTrenchPoint(ctx, sNorm, uNorm) : 0;
+  const detailScale = ctx.reliefScale * (ctx.isAnnularSea ? 0.25 * (1 - trenchMask) : 1);
+  const amp = scratchBlend.heightAmplitudeM * detailScale;
   const ridgeW = scratchBlend.ridgeWeight;
 
-  // Layer 4: local terrain (fbm + ridged, octaves cut by tile level).
   let xL = tilePosS * INV_LOCAL_TILES;
   if (xL >= ctx.localPeriodS) xL = 0;
   const yL = uSafe * INV_LOCAL_CELL0;
 
-  // Check whether any active province in the blend applies terracing.
   const styles = ctx.provinceStyles;
   const count = scratchBlend.count;
   const weights = scratchBlend.weights;
   const styleIndices = scratchBlend.styleIndices;
   let hasTerrace = false;
-  for (let i = 0; i < count; i++) {
-    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
-    if (style && style.terraceStepM > 0) {
-      hasTerrace = true;
-      break;
+  if (detailScale > 0) {
+    for (let i = 0; i < count; i++) {
+      const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+      if (style && style.terraceStepM > 0) {
+        hasTerrace = true;
+        break;
+      }
     }
   }
 
+  let h: number;
   if (!hasTerrace) {
     const fbmVal = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, octaveEnd);
     const ridgedVal =
       ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, octaveEnd) : 0;
-    return macroH + rimH + amp * ((1 - ridgeW) * fbmVal + ridgeW * ridgedVal);
-  }
+    h = baseMacro + amp * ((1 - ridgeW) * fbmVal + ridgeW * ridgedVal);
+  } else {
+    const fbm0 = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1);
+    const ridged0 = ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0;
+    const baseH = baseMacro + amp * ((1 - ridgeW) * fbm0 + ridgeW * ridged0);
 
-  // Apply terracing strictly to the coarse octave-0 base (which every tile level 0..12
-  // evaluates), then add higher octaves linearly so coarse-vs-fine octave additivity
-  // holds exact everywhere without nonlinear distortion.
-  const fbm0 = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 0, 1);
-  const ridged0 = ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 0, 1) : 0;
-  const baseH = macroH + rimH + amp * ((1 - ridgeW) * fbm0 + ridgeW * ridged0);
+    let terraceDelta = 0;
+    for (let i = 0; i < count; i++) {
+      const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
+      const step = style ? style.terraceStepM * detailScale : 0;
+      if (step > 0) {
+        const w = weights[i] as number;
+        terraceDelta +=
+          w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+      }
+    }
 
-  let terraceDelta = 0;
-  for (let i = 0; i < count; i++) {
-    const style = styles[styleIndices[i] as number] as ProvinceStyleEntry | undefined;
-    const step = style ? style.terraceStepM : 0;
-    if (step > 0) {
-      const w = weights[i] as number;
-      terraceDelta += w * (-TERRACE_STRENGTH * (step * INV_TWO_PI) * dsin((TWO_PI * baseH) / step));
+    if (octaveEnd <= 1) {
+      h = baseH + terraceDelta;
+    } else {
+      const fbmRest = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 1, octaveEnd);
+      const ridgedRest =
+        ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;
+      h = baseH + terraceDelta + amp * ((1 - ridgeW) * fbmRest + ridgeW * ridgedRest);
     }
   }
 
-  if (octaveEnd <= 1) return baseH + terraceDelta;
-
-  const fbmRest = fbm2(ctx.fbmSeed, xL, yL, ctx.localOctaves, 1, octaveEnd);
-  const ridgedRest =
-    ridgeW > 0 ? ridged2(ctx.ridgedSeed, xL, yL, ctx.localOctaves, 1, octaveEnd) : 0;
-  return baseH + terraceDelta + amp * ((1 - ridgeW) * fbmRest + ridgeW * ridgedRest);
+  if (ctx.hasWindowStrips) {
+    const strip = stripInfoAt(sNorm, ctx.shell);
+    h = WINDOW_DECK_HEIGHT_M + (h - WINDOW_DECK_HEIGHT_M) * strip.landBlend;
+  }
+  return h;
 }
 
 /**
@@ -391,6 +585,16 @@ export function materialAt(ctx: RingContext, ts0: number, s: number, u: number):
   const nTs0 = normCoord.ts0;
   const nS = normCoord.s;
   const uSafe = Number.isFinite(u) ? u : 0;
+  if (ctx.hasWindowStrips || ctx.isAnnularSea) {
+    let sNorm = (nTs0 + nS * INV_TILE_BASE) * ctx.invTilesAround0;
+    if (sNorm >= 1) sNorm = 0;
+    if (ctx.hasWindowStrips && stripInfoAt(sNorm, ctx.shell).zone === 'window') {
+      return ctx.materialIds.foundation;
+    }
+    if (ctx.isAnnularSea && isTrenchPoint(ctx, sNorm, uSafe * ctx.invHalfWidthM) > 0.5) {
+      return ctx.materialIds.foundation;
+    }
+  }
   const h = groundAndWaterAt(ctx, nTs0, nS, uSafe, scratchInfo);
   const surface = scratchInfo.surfaceM;
   const uAbs = Math.abs(uSafe * ctx.invHalfWidthM);
@@ -426,13 +630,45 @@ export function sampleCoarse(ctx: RingContext, sNorm: number, uNorm: number): Co
     sWrap,
     uIn,
   );
-  const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
-  const rimH = evalRimHeight(uAbs, builderRaw);
-  const heightM = macroH + rimH;
+
+  let heightM: number;
+  let rimSlope: number;
+  if (!ctx.hasShellTransforms) {
+    const macroH = (builderRaw - ctx.builderSeaOffset) * BUILDER_HEIGHT_SCALE_M;
+    const rimH = evalRimHeight(uAbs, builderRaw);
+    heightM = macroH + rimH;
+    rimSlope = uAbs > RIM_START ? smoothstep(RIM_START, 1.0, uAbs) * 0.45 : 0;
+  } else {
+    heightM = evalCoarseHeightAt(ctx, sWrap, uIn, builderRaw);
+    if (ctx.hasWindowStrips && stripInfoAt(sWrap, ctx.shell).zone === 'window') {
+      return {
+        heightM: WINDOW_DECK_HEIGHT_M,
+        albedo: [0.05, 0.09, 0.16],
+        water: false,
+        material: ctx.materialIds.foundation,
+      };
+    }
+    if (ctx.isAnnularSea && isTrenchPoint(ctx, sWrap, uIn) > 0.5) {
+      return {
+        heightM,
+        albedo: [0.88, 0.92, 0.98],
+        water: false,
+        material: ctx.materialIds.foundation,
+      };
+    }
+    rimSlope = ctx.isEnclosed ? 0 : uAbs > RIM_START ? smoothstep(RIM_START, 1.0, uAbs) * 0.45 : 0;
+    if (ctx.isAnnularSea) {
+      const uP = Math.min(1, uIn + 0.002);
+      const uM = Math.max(-1, uIn - 0.002);
+      const hP = evalCoarseHeightAt(ctx, sWrap, uP);
+      const hM = evalCoarseHeightAt(ctx, sWrap, uM);
+      const denom = (uP - uM) * ctx.halfWidthM;
+      rimSlope = denom > 0 ? Math.abs(hP - hM) / denom : 0;
+    }
+  }
 
   sampleProvinceInto(ctx, sWrap, uIn, scratchBlend);
 
-  const rimSlope = uAbs > RIM_START ? smoothstep(RIM_START, 1.0, uAbs) * 0.45 : 0;
   const matId = classifyMaterial(ctx, heightM, rimSlope, uAbs);
   const mat = ctx.materialsById[matId];
   const base = mat ? mat.baseColorRGB : ([0.5, 0.5, 0.5] as const);

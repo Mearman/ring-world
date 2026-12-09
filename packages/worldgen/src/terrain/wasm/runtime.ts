@@ -233,6 +233,7 @@ const HEIGHT_COUNT = TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES;
 const MATERIAL_COUNT = TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES;
 
 function ensureRingTables(rt: TerrainKernelRuntime, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   if (rt.lastCtx === ctx) return true;
   if (
     !ctx ||
@@ -419,6 +420,7 @@ export function classifyTileMaterialsWasm(
   if (
     !ctx ||
     typeof ctx !== 'object' ||
+    ctx.hasShellTransforms ||
     !ctx.materialIds ||
     typeof ctx.materialIds !== 'object' ||
     !(heights instanceof Float32Array) ||

@@ -1,5 +1,5 @@
 // Shared golden test cases for @arcward/worldgen overview maps (all presets).
-import { GEN_VERSION, type OverviewData } from '@arcward/core';
+import { GEN_VERSION, isEnclosedShell, type OverviewData } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64 } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
@@ -34,6 +34,7 @@ export function goldenOverviewCases(): GoldenOverviewData {
   const out: Record<string, GoldenOverviewEntry> = {};
   for (const presetName of Object.keys(presets).sort()) {
     const { spec } = ringSpecFromName(`golden-overview-${presetName}`, presets[presetName]);
+    if (isEnclosedShell(spec)) continue;
     const ctx = ringContext(spec);
     const ov = generateOverview(ctx, GOLDEN_OVERVIEW_WIDTH, GOLDEN_OVERVIEW_HEIGHT);
     const fp = fingerprintOverview(ov);

@@ -208,6 +208,7 @@ export function isWaterWasmAvailable(): boolean {
 }
 
 function ensureRingTables(rt: WaterGroundKernelRuntime, ctx: RingContext): boolean {
+  if (ctx.hasShellTransforms) return false;
   const styleCount = ctx.provinceStyles.length;
   if (
     styleCount === 0 ||

@@ -1,9 +1,9 @@
 // Shared seam test suite run in both Node and Chromium (task worldgen-terrain step 1).
 import {
   childKeys,
+  maxTileLevelFor,
   TILE_BASE_M,
   TILE_HEIGHT_SAMPLES,
-  TILE_LEVELS,
   TILE_MATERIAL_SAMPLES,
   TILE_QUADS,
   type TileData,
@@ -117,7 +117,8 @@ export function runSeamSuite(envName: string): void {
         const wrapU = (rng.nextFloat() * 2 - 1) * maxU;
         const anchorTs0 = Math.floor(rng.nextFloat() * count0);
         const anchorU = (rng.nextFloat() * 2 - 1) * maxU;
-        for (let level = 0; level < TILE_LEVELS; level++) {
+        const maxLevel = maxTileLevelFor(spec.circumferenceM);
+        for (let level = 0; level <= maxLevel; level++) {
           const countS = tilesAround(level, spec.circumferenceM);
           const edge = tileEdgeM(level);
           const maxTu = Math.max(0, Math.floor(maxU / edge));
@@ -163,7 +164,8 @@ export function runSeamSuite(envName: string): void {
       for (const presetName of ['great', 'small', 'tuned']) {
         const { spec } = ringSpecFromName(`lod-${presetName}`, presets[presetName]);
         const ctx = ringContext(spec);
-        for (let level = 1; level < TILE_LEVELS; level++) {
+        const maxLevel = maxTileLevelFor(spec.circumferenceM);
+        for (let level = 1; level <= maxLevel; level++) {
           const countS = tilesAround(level, spec.circumferenceM);
           const edge = tileEdgeM(level);
           const maxTu = Math.max(0, Math.floor((spec.widthM * 0.4) / edge));
@@ -232,8 +234,9 @@ export function runSeamSuite(envName: string): void {
           expect(Object.is(edgeFn, edgeTile)).toBe(true);
         }
 
-        // Coarser levels 1..12: tile sample matches heightAt within omitted-octave bound.
-        for (let level = 1; level < TILE_LEVELS; level += 2) {
+        // Coarser levels 1..maxLevel: tile sample matches heightAt within omitted-octave bound.
+        const maxLevel = maxTileLevelFor(spec.circumferenceM);
+        for (let level = 1; level <= maxLevel; level += 2) {
           const countL = tilesAround(level, spec.circumferenceM);
           const ts = Math.floor(rng.nextFloat() * countL);
           const tu = 0;

@@ -1,5 +1,5 @@
 // Shared weather golden cases across Node and Chromium for every ring preset.
-import { TILE_BASE_M } from '@arcward/core';
+import { isEnclosedShell, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { fingerprint64, Pcg32, seedFromName } from '@arcward/rng';
 import { ringContext } from '../context/ring-context.ts';
@@ -33,7 +33,9 @@ export function goldenWeatherCases(): GoldenWeatherData {
   const precipBand = new Uint8Array(BAND_W * BAND_H);
 
   for (const name of Object.keys(presets).sort()) {
-    const ctx = ringContext(ringSpecFromName(`golden-${name}`, presets[name]).spec);
+    const { spec } = ringSpecFromName(`golden-${name}`, presets[name]);
+    if (isEnclosedShell(spec)) continue;
+    const ctx = ringContext(spec);
     const rng = new Pcg32(seedFromName(`weather-golden-${name}`));
     const vals = new Float64Array(SAMPLES * 10);
     const s = createWeatherSample();

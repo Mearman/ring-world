@@ -30,6 +30,13 @@ export function overviewSize(
   if (!Number.isFinite(maxWidth) || maxWidth < 1) {
     throw new RangeError(`overviewSize: maxWidth (${maxWidth}) must be finite and >= 1`);
   }
+  if (spec.widthM / spec.radiusM >= 1.5) {
+    let width = 1024;
+    const height = 512;
+    const cap = Math.floor(maxWidth);
+    while (width > cap && width > 1) width >>>= 1;
+    return [width, height];
+  }
   let width = spec.radiusM >= 1e10 ? 16384 : spec.radiusM >= 2e7 ? 8192 : 4096;
   const height = spec.widthM / spec.radiusM >= 0.03 ? 64 : 32;
   const cap = Math.floor(maxWidth);

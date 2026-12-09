@@ -200,6 +200,7 @@ export function tryBuildClimateGridWasm(
   kU: ClimateStepConstants,
   noiseSeed: number,
 ): { heightM: Float32Array; rain: Float32Array } | null {
+  if (ctx.hasShellTransforms) return null;
   if (
     !ctx ||
     typeof ctx !== 'object' ||
