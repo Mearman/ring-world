@@ -22,6 +22,7 @@ export * from './render-pass.ts';
 export * from './render-targets.ts';
 export * from './ring-spec.ts';
 export * from './shell.ts';
+export * from './spin.ts';
 export * from './water.ts';
 export * from './worker-scope.ts';
 export * from './worldgen.ts';

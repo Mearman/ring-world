@@ -162,6 +162,7 @@ export interface RingOverrides {
   windowDeck?: WindowDeckMode;
   macroLayout?: MacroLayoutKind;
   cycleMode?: LinearStripCycleMode;
+  spinMps?: number;
 }
 
 /** `${gen}:${seed as 16 hex digits}:${hash of canonical overrides}`. Built by ringspec.ringKey. */

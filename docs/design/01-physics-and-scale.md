@@ -72,13 +72,17 @@ and night scheme, which makes the rotation period its day length.
 Paul decided (0009) that all of these are in the game as ring classes. Which one a new
 player sees first is open decision D1.
 
-## Walking physics
+## Walking physics and controllable spin
 
-- Gravity is constant and points outward. Locally the world is a flat plane, exactly so
-  for great rings and near enough for small ones over a few kilometres.
-- Coriolis and tidal effects on a walking person are negligible at every size above
-  (on the small ring, about 0.2% of gravity at a sprint). They are ignored for walking
-  and will only matter for flight and ballistics.
+- Apparent gravity on the inner deck comes directly from the ring or cylinder's spin rate
+  (`v = omega * r`), giving `g(r_eff) = (omega * r_eff + v_s)^2 / r_eff`:
+  - Changing the live spin rate (`0` up to `4 g`, via `?spin=<m/s>` or the HUD `Spin`
+    control) changes simulated gravity quadratically (`g` scales as `v^2 / r`). Stopping spin
+    (`v = 0`) drops simulated gravity to `0 g`.
+  - Moving outward/inward radially (`+h`) reduces effective radius (`r_eff = r - h`), so
+    spinward and radial motion experience full rotating-frame **Coriolis deflection**
+    (`a_s = 2 * omega * v_h + v_s * v_h / r_eff`) and **Eötvös apparent weight changes**
+    (most noticeable on compact O'Neill and Rama cylinders when jumping or gliding).
 - The ring itself needs impossible material strength at great ring scale, and a ring
   around a star is not gravitationally stable without station-keeping. Both are accepted
   as givens of the setting, and both are useful lore hooks.

@@ -95,6 +95,7 @@ Anything not listed still comes from the name.
 | `layout` | Axial terrain macro layout: `standard` or `annular-sea` |
 | `day` | Day length, such as `6h` or `3d` |
 | `g` | Gravity in g |
+| `spin` | Rim tangential spin speed in m/s (`>= 0`, `0` stops rotation for zero-g); overrides derived `gravityG` and `rotationS` |
 | `ocean` | Ocean fraction, 0 to 1 |
 | `star` | `yellow`, `orange`, `red`, `white`, `binary` |
 
