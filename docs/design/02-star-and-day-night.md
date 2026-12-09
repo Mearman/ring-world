@@ -41,13 +41,33 @@ light and dark.
 
 ## Option C: artificial light
 
-No natural day cycle. Light comes from built things: a luminous line along the axis, a
-small artificial sun on a track, or mirrors on the rim. Day and night are whatever the
-builders chose, and can be broken, flickering or different in different regions.
+No natural orbital day cycle on the inner floor. Light comes from built hardware or
+mirror optics (`ArtificialLight['kind']`). Five topologies share Scheme C:
 
-- **Sky:** fully art-directed.
-- **Strength:** great for variety between rings, for ruins, and for small rings.
-- **Weakness:** least grounded. Best as a variation, not the flagship.
+- **`axis-line`:** a bright segmented luminaire spine along an inner ring orbit (`r ~ 0.72 R`)
+  with per-seed relay health and repairable segments.
+- **`track-sun`:** a compact travelling solar carriage orbiting along the track.
+- **`axial-rod`** (*Gundam closed-type / Side 3*): a continuous central luminous column running
+  along the cylinder spin axis (`r = 0`), casting soft radial illumination symmetrically onto
+  all 360 degrees of solid cylinder land.
+- **`mirrors`** (*O'Neill Island Three / Gundam open-type Side 7*): alternating land and glazed
+  window strips (typically 3 + 3 at 60 degrees each), lit by three exterior hinged mirror wings
+  tilted around `45 degrees`. The reflected axial sun strikes each opposite land strip with local
+  direction `(-sin(2*beta)*sin(delta), s_sun*cos(2*beta), sin(2*beta)*cos(delta))`, sweeping
+  dawn/noon/dusk along the cylinder axis as `beta(t)` modulates, while glazed window strips
+  show the starfield slowly rotating past and external mirrors hanging beyond the hull.
+- **`linear-strips`** (*Rama-class*): six recessed illuminated wall trenches (three North and
+  three South of the central Cylindrical Sea, spaced at 120 degrees). Because the glowing floor
+  of each trench sits recessed behind bevelled lips, self-illumination is shielded near `delta = 0`
+  and illuminates opposing cylinder walls via the 2D inner-cylinder view factor `|sin(delta / 2)|`.
+  Supports staggered `'raman-ramp'` awakening (`t = 0` dark, North then South trenches ignite
+  sequentially), `'diurnal'`, or `'steady'` operation.
+
+- **Sky:** fully art-directed, from open mirror reflections of a spinning starfield to subterranean
+  recessed glow.
+- **Strength:** covers small open rings, ruins, O'Neill mirror habitats, and enclosed cylindrical
+  worldships under one uniform buffer contract.
+- **Weakness:** least like a planetary sky on open rings. Best tuned to the habitat shell.
 
 ## Comparison
 

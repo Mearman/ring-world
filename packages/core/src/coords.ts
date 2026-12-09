@@ -8,6 +8,10 @@ export const TILE_QUADS = 64;
 export const TILE_LEVELS = 13;
 /** The circumference is a whole multiple of this (2^18 m, the largest tile), so every level wraps exactly. */
 export const CIRC_QUANTUM_M = 262144;
+/** Minimum circumference quantum for small enclosed cylinders (2^12 m, level-6 tile). */
+export const MIN_CIRC_QUANTUM_M = 4096;
+/** Minimum CDLOD root tile level (`tileEdgeM(6) = 4096` m). */
+export const MIN_ROOT_TILE_LEVEL = 6;
 
 /**
  * A position on the ring. `ts0` is the whole level-0 tile index along the ring, `s` the
@@ -69,6 +73,23 @@ export function tilesAround(level: number, circumferenceM: number): number {
     );
   }
   return n;
+}
+
+/**
+ * Highest CDLOD tile level whose edge divides `circumferenceM` cleanly (preferring at least
+ * 4 tiles around so wrapping frustum selection stays unambiguous).
+ */
+export function maxTileLevelFor(circumferenceM: number): number {
+  assertPositiveFinite('circumference', circumferenceM);
+  for (let level = TILE_LEVELS - 1; level >= 0; level--) {
+    const n = circumferenceM / tileEdgeM(level);
+    if (Number.isInteger(n) && n >= 4) return level;
+  }
+  for (let level = TILE_LEVELS - 1; level >= 0; level--) {
+    const n = circumferenceM / tileEdgeM(level);
+    if (Number.isInteger(n) && n >= 1) return level;
+  }
+  return 0;
 }
 
 /** Wraps a tile index along the ring into [0, tilesAround). */

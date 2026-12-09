@@ -1,4 +1,11 @@
-import type { LightKind, MaterialId, Rgb, RingClass, StarClass } from '@arcward/core';
+import type {
+  ArtificialLightKind,
+  LightKind,
+  MaterialId,
+  Rgb,
+  RingClass,
+  StarClass,
+} from '@arcward/core';
 
 /** [min, max], inclusive. */
 export type Range = readonly [number, number];
@@ -14,7 +21,7 @@ export interface LightOption {
   /** `orbital` only. */
   tiltRad?: Range;
   /** `artificial` only. */
-  artificialKinds?: readonly ('axis-line' | 'track-sun')[];
+  artificialKinds?: readonly ArtificialLightKind[];
 }
 
 /** Optional curated stellar and atmospheric scattering signature for a ring class (#287). */

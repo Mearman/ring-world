@@ -94,6 +94,33 @@ over a flat floor. Consequences for the look:
   its own thin blue skin of air when seen from far away.
 - Realistic haze would hide a lot. How clear to make the air is an art direction choice.
 
+On an **enclosed cylinder** (`enclosure = 'enclosed'`), endcaps seal both ends, so the air
+fills the entire interior volume all the way across the axis (`r = 0`). Centrifugal gravity
+decreases linearly with radius toward the axis (`g(h) = g_rim * (1 - h / r)`), giving an
+exact hydrostatic density profile:
+
+- Axis air density ratio: `rho(r) / rho(r_wall) = exp(-(r_wall^2 - r^2) / (2 * r_wall * H))`
+- At the axis (`r = 0`): `rho(0) / rho(r_wall) = exp(-r_wall / (2 * H))` (`0.7945` for an O'Neill
+  Island Three at 1 g, `0.7728` for a Rama-class cylinder at 0.56 g).
+
+## Enclosed cylinders (O'Neill and Rama scale)
+
+Small closed-end habitats follow the same spin formulas with smaller circumferences
+quantised to `MIN_CIRC_QUANTUM_M = 4,096 m` (level-6 tiles).
+
+| | O'Neill open (Island Three / Side 7) | Colony closed (Side 3) | Rama-class |
+| --- | --- | --- | --- |
+| Circumference (`C`) | 24,576 m | 20,480 m | 49,152 m |
+| Radius (`r = C / 2 pi`) | 3.91 km (`3,911.39 m`) | 3.26 km (`3,259.49 m`) | 7.82 km (`7,822.78 m`) |
+| Diameter (`D = 2 r`) | 7.82 km | 6.52 km | 15.65 km |
+| Length (`w`) | 32.77 km (`32,768 m`) | 32.77 km (`32,768 m`) | 50.00 km (`50,000 m`) |
+| Gravity (`g`) | 1.00 g | 1.00 g | 0.56 g |
+| Spin speed (`v`) | 195.85 m/s | 178.79 m/s | 207.27 m/s |
+| Rotation period (`T`) | 125.5 s (0.478 RPM) | 114.5 s (0.524 RPM) | 237.1 s (3.95 min, 0.253 RPM) |
+| Interior area (`A`) | 805.3 km^2 | 671.1 km^2 | 2,457.6 km^2 |
+| Ground rise 1 km ahead | 127.8 m | 153.4 m | 63.9 m |
+| Axis air density (`rho(0) / rho(r)`) | 0.7945 | 0.8255 | 0.7728 |
+
 ## Leaving the ring
 
 The ground is moving sideways at the spin speed. Anything released below or beyond the

@@ -82,16 +82,25 @@ Anything not listed still comes from the name.
 
 | Parameter | Values |
 | --- | --- |
-| `class` | `great`, `orbital`, `small`, `bishop`, `tuned` |
-| `radius`, `width` | Ring radius and width in km, instead of or as well as `class` |
+| `class` | `great`, `orbital`, `small`, `bishop`, `tuned`, `oneill`, `colony-closed`, `rama` |
+| `radius`, `width` | Ring or cylinder radius and length/width in km, instead of or as well as `class` |
 | `light` | `squares`, `orbital`, `artificial` (see 02) |
+| `art` | Artificial luminaire kind when `light=artificial` (or implies it): `axis-line`, `track-sun`, `axial-rod`, `linear-strips`, `mirrors` |
+| `cycle` | Diurnal profile for `linear-strips`: `raman-ramp`, `diurnal`, `steady` |
+| `enclosure` | `open-rim` or `enclosed` (endcapped cylinder holding full-volume air) |
+| `endcaps` | Endcap silhouette & polar geometry: `flat`, `hemisphere`, `bowl` (with class features `docking-hub`, `rama-poles`) |
+| `strips` | Number of alternating land + window strip pairs around the cylinder (`0`, `3`, etc.) |
+| `windows` | Fraction of each strip pair that is glazed window (`0` to `0.7`) |
+| `windowdeck` | Glazed strip traversal mode: `walkable` (transparent deck at `h=0`) or `walled` (retaining wall for walkers; passable in flight) |
+| `layout` | Axial terrain macro layout: `standard` or `annular-sea` |
 | `day` | Day length, such as `6h` or `3d` |
 | `g` | Gravity in g |
 | `ocean` | Ocean fraction, 0 to 1 |
 | `star` | `yellow`, `orange`, `red`, `white`, `binary` |
 
-Impossible combinations (shadow squares on a small ring) are corrected to the nearest
-valid one, and the address bar updates to show what was actually built.
+Impossible combinations (shadow squares on a small ring, or open rim on a small radius with
+no air wall) are corrected to the nearest valid one, and the address bar updates to show
+what was actually built.
 
 ## Behaviour
 

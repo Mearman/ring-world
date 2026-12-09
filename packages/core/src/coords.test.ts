@@ -7,6 +7,9 @@ import {
   deltaS,
   floorMod,
   fromAbsS,
+  MIN_CIRC_QUANTUM_M,
+  MIN_ROOT_TILE_LEVEL,
+  maxTileLevelFor,
   normalisePos,
   parentKey,
   TILE_BASE_M,
@@ -32,7 +35,35 @@ const PRESETS = {
 describe('tiles', () => {
   it('largest tile is the circumference quantum', () => {
     expect(tileEdgeM(TILE_LEVELS - 1)).toBe(CIRC_QUANTUM_M);
+    expect(tileEdgeM(MIN_ROOT_TILE_LEVEL)).toBe(MIN_CIRC_QUANTUM_M);
     expect(tileEdgeM(0)).toBe(TILE_BASE_M);
+  });
+
+  it('maxTileLevelFor resolves root tile level for open rings and enclosed cylinders', () => {
+    for (const C of Object.values(PRESETS)) {
+      expect(maxTileLevelFor(C)).toBe(TILE_LEVELS - 1);
+    }
+
+    const cylinders = [
+      { name: 'oneill', c: 24576, expectedLevel: 6 },
+      { name: 'colony-closed', c: 20480, expectedLevel: 6 },
+      { name: 'rama', c: 49152, expectedLevel: 7 },
+      { name: 'micro-cylinder', c: 8192, expectedLevel: 5 },
+    ];
+    for (const { c, expectedLevel } of cylinders) {
+      const rootLevel = maxTileLevelFor(c);
+      expect(rootLevel).toBe(expectedLevel);
+      for (let level = 0; level <= rootLevel; level++) {
+        const n = tilesAround(level, c);
+        expect(Number.isInteger(n)).toBe(true);
+        expect(n).toBeGreaterThanOrEqual(4);
+      }
+    }
+
+    expect(() => maxTileLevelFor(0)).toThrow(RangeError);
+    expect(() => maxTileLevelFor(-4096)).toThrow(RangeError);
+    expect(() => maxTileLevelFor(Number.NaN)).toThrow(RangeError);
+    expect(() => maxTileLevelFor(Number.POSITIVE_INFINITY)).toThrow(RangeError);
   });
 
   for (const [name, C] of Object.entries(PRESETS)) {
