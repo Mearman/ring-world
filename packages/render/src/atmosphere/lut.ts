@@ -9,6 +9,7 @@ import { floorMod, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { evalFarAtmosphere, evalNearAtmosphere, skyVerticalTau } from '../sky/atmosphere.ts';
 import { ringAirThicknessM, type SkyCameraSetup } from '../sky/geometry.ts';
+import { tryBuildAtmosLutsWasm } from './wasm/index.ts';
 
 /** Texel width of the precomputed transmittance and in-scatter LUTs (airmass axis). */
 export const ATMOS_LUT_WIDTH = 256;
@@ -278,11 +279,10 @@ export interface AtmosLutTables {
 }
 
 /**
- * Pure TypeScript mirror of `lut.wgsl`: builds the Hillaire-style flat-slab transmittance,
- * daytime in-scatter, and twilight warmth-delta LUTs using `evalNearAtmosphere` from
- * `packages/render/src/sky/atmosphere.ts`.
+ * Pure TypeScript reference of `lut.wgsl` exported for parity tests and environments without
+ * synchronous WASM compilation (`workerd`).
  */
-export function buildAtmosLutsCpu(
+export function buildAtmosLutsCpuTs(
   ring: RingSpec,
   starColorOverride?: readonly [number, number, number],
 ): AtmosLutTables {
@@ -329,6 +329,29 @@ export function buildAtmosLutsCpu(
   }
 
   return { width, height, verticalTau, tintRGB, starColor, transmittance, dayScatter, warmDelta };
+}
+
+/**
+ * Pure CPU mirror of `lut.wgsl`: builds the Hillaire-style flat-slab transmittance,
+ * daytime in-scatter, and twilight warmth-delta LUTs using the zero-import synchronous WASM
+ * kernel when available and falling back cleanly to pure TS.
+ */
+export function buildAtmosLutsCpu(
+  ring: RingSpec,
+  starColorOverride?: readonly [number, number, number],
+): AtmosLutTables {
+  const verticalTau = skyVerticalTau(ring);
+  const tintRGB = ring.atmosphere.tintRGB;
+  const starColor = starColorOverride ?? ring.star.colorRGB;
+  const wasm = tryBuildAtmosLutsWasm(
+    ATMOS_LUT_WIDTH,
+    ATMOS_LUT_HEIGHT,
+    verticalTau,
+    tintRGB,
+    starColor,
+  );
+  if (wasm) return wasm;
+  return buildAtmosLutsCpuTs(ring, starColorOverride);
 }
 
 function sampleBilinearRgba(
@@ -587,6 +610,11 @@ export function evalTerrainAtmosphereCpu(
   };
 }
 
+export const ATMOS_LUT_U_SCALE = (ATMOS_LUT_WIDTH - 1) / ATMOS_LUT_WIDTH;
+export const ATMOS_LUT_U_BIAS = 0.5 / ATMOS_LUT_WIDTH;
+export const ATMOS_LUT_V_SCALE = (0.5 * (ATMOS_LUT_HEIGHT - 1)) / ATMOS_LUT_HEIGHT;
+export const ATMOS_LUT_V_BIAS = 0.5;
+
 /** Shared WGSL warp & LUT coordinate helpers included by both `lut.wgsl` and `atmosphere.wgsl`. */
 export const ATMOS_LUT_WGSL = /* wgsl */ `
 const ATMOS_LUT_W: f32 = ${ATMOS_LUT_WIDTH}.0;
@@ -594,6 +622,10 @@ const ATMOS_LUT_H: f32 = ${ATMOS_LUT_HEIGHT}.0;
 const ATMOS_LUT_M_HALF: f32 = ${ATMOS_LUT_M_HALF.toFixed(4)};
 const ATMOS_LUT_WARP_K: f32 = ${ATMOS_LUT_WARP_K.toFixed(4)};
 const ATMOS_LUT_MAX_M: f32 = ${ATMOS_LUT_MAX_M.toFixed(4)};
+const ATMOS_LUT_U_SCALE: f32 = ${ATMOS_LUT_U_SCALE};
+const ATMOS_LUT_U_BIAS: f32 = ${ATMOS_LUT_U_BIAS};
+const ATMOS_LUT_V_SCALE: f32 = ${ATMOS_LUT_V_SCALE};
+const ATMOS_LUT_V_BIAS: f32 = ${ATMOS_LUT_V_BIAS};
 
 fn atmosLutUToAirmass(u: f32) -> f32 {
   let uc = clamp(u, 0.0, 1.0);
@@ -603,7 +635,7 @@ fn atmosLutUToAirmass(u: f32) -> f32 {
 
 fn atmosAirmassToLutU(airmass: f32) -> f32 {
   let m = clamp(airmass, 0.0, ATMOS_LUT_MAX_M);
-  return sqrt(m / (ATMOS_LUT_M_HALF + ATMOS_LUT_WARP_K * m));
+  return sqrt(m / fma(m, ATMOS_LUT_WARP_K, ATMOS_LUT_M_HALF));
 }
 
 fn atmosLutVToSunCos(v: f32) -> f32 {
@@ -616,5 +648,15 @@ fn atmosSunCosToLutV(sunCos: f32) -> f32 {
 
 fn atmosTexelCenterUv(p: f32, size: f32) -> f32 {
   return (0.5 + clamp(p, 0.0, 1.0) * (size - 1.0)) / size;
+}
+
+fn atmosFastLutUv(m1: f32, sunCos: f32) -> vec2<f32> {
+  let m = clamp(m1, 0.0, ATMOS_LUT_MAX_M);
+  let u = sqrt(m / fma(m, ATMOS_LUT_WARP_K, ATMOS_LUT_M_HALF));
+  let sc = clamp(sunCos, -1.0, 1.0);
+  return vec2<f32>(
+    fma(u, ATMOS_LUT_U_SCALE, ATMOS_LUT_U_BIAS),
+    fma(sc, ATMOS_LUT_V_SCALE, ATMOS_LUT_V_BIAS),
+  );
 }
 `;

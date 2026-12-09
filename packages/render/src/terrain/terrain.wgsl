@@ -337,7 +337,9 @@ fn sampleMatFootprint(
   excludeWater: bool,
 ) -> vec4<f32> {
   let c0 = textureSampleLevel(materialTex, linearSampler, uv, i32(layer), 0.0);
-  let fSq = max(dot(dx, dx), dot(dy, dy));
+  let dxSq = dot(dx, dx);
+  let dySq = dot(dy, dy);
+  let fSq = max(dxSq, dySq);
   const FOOTPRINT_MIN_SQ: f32 = (0.85 / 65.0) * (0.85 / 65.0);
   if (fSq <= FOOTPRINT_MIN_SQ) {
     return c0;
@@ -349,24 +351,42 @@ fn sampleMatFootprint(
   // Limit filter radius symmetrically by edge distance so shared borders stay bit-exact.
   let edgeMargin = min(uv - minUv, maxUv - uv);
   let bound = min(edgeMargin, maxSpan);
-  let ox = clamp(dx * 0.5, -bound, bound);
-  let oy = clamp(dy * 0.5, -bound, bound);
   let l = i32(layer);
-  let c1 = textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0);
-  let c2 = textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0);
-  let c3 = textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0);
-  let c4 = textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0);
-  let w0 = select(0.36, 0.0, excludeWater && isWaterMaterialSample(c0));
-  let w1 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c1));
-  let w2 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c2));
-  let w3 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c3));
-  let w4 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c4));
-  let wSum = w0 + w1 + w2 + w3 + w4;
+  let c0Water = excludeWater && isWaterMaterialSample(c0);
+  var wSum = select(0.36, 0.0, c0Water);
+  var acc = c0 * wSum;
+  // Skip texture taps along screen axes whose footprint is already sub-texel.
+  if (dxSq > FOOTPRINT_MIN_SQ) {
+    let ox = clamp(dx * 0.5, -bound, bound);
+    let c1 = textureSampleLevel(materialTex, linearSampler, uv - ox, l, 0.0);
+    let c2 = textureSampleLevel(materialTex, linearSampler, uv + ox, l, 0.0);
+    let w1 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c1));
+    let w2 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c2));
+    acc += c1 * w1 + c2 * w2;
+    wSum += w1 + w2;
+  } else {
+    let wX = select(0.32, 0.0, c0Water);
+    acc += c0 * wX;
+    wSum += wX;
+  }
+  if (dySq > FOOTPRINT_MIN_SQ) {
+    let oy = clamp(dy * 0.5, -bound, bound);
+    let c3 = textureSampleLevel(materialTex, linearSampler, uv - oy, l, 0.0);
+    let c4 = textureSampleLevel(materialTex, linearSampler, uv + oy, l, 0.0);
+    let w3 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c3));
+    let w4 = select(0.16, 0.0, excludeWater && isWaterMaterialSample(c4));
+    acc += c3 * w3 + c4 * w4;
+    wSum += w3 + w4;
+  } else {
+    let wY = select(0.32, 0.0, c0Water);
+    acc += c0 * wY;
+    wSum += wY;
+  }
   if (wSum <= 1e-4) {
     return c0;
   }
-  let filtered = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + c4 * w4) / wSum;
-  if (w0 <= 0.0) {
+  let filtered = acc / wSum;
+  if (c0Water) {
     return filtered;
   }
   return mix(c0, filtered, smoothstep(0.85, 1.85, footprint));
@@ -585,25 +605,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let waterClearanceM = in.waterState.x;
   let excludeWater = rawSignedH > 0.05;
 
-  var mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
-  var slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
-
-  if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
-    let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-    let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
-    let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-    // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
-    let pIsWater =
-      (1.0 - smoothstep(0.01, 0.08, length(pMat.rgb - terrain.waterMaterial.rgb))) *
-      (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
-    mat = mix(mat, mix(pMat, mat, pIsWater), morph);
-    slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
-  }
-
   // Open water lies strictly flat at waterLevelM. Close-up (< 1.8 km) uses vertical clearance so
   // steep coastal cliffs stay dry rock right down to sea level; mid/high-altitude coastlines
   // (> 3.5 km, where quad footprints are wide) blend smoothly to the anti-aliased sub-quad
   // `rawSignedH = 0` contour so bays, coves, and islands never stair-step into 90-deg squares (#1055).
+  // Evaluate shoreWater ahead of texture fetches (after derivatives above) so pure open-ocean
+  // fragments bypass footprint/slope/morph lookups cleanly (#794).
   let dist2 = dot(in.camRelPos, in.camRelPos);
   let invDist = inverseSqrt(max(dist2, 1e-8));
   let distM = dist2 * invDist;
@@ -614,28 +621,58 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let contourWater = select(1.0 - smoothstep(-rawSignedFw, 0.0, rawSignedH), 1.0, waterMask >= 0.999) * (1.0 - suppressFrac);
   let farContourBlend = smoothstep(1800.0, 3500.0, distM);
   let shoreWater = mix(closeShoreWater, contourWater, farContourBlend);
-  mat = mix(mat, terrain.waterMaterial, shoreWater);
-  slope = slope * (1.0 - shoreWater);
+
+  var mat: vec4<f32>;
+  var slope: vec2<f32>;
+  if (shoreWater >= 0.9999 && suppressFrac <= 0.0) {
+    mat = terrain.waterMaterial;
+    slope = vec2<f32>(0.0);
+  } else {
+    mat = sampleMatFootprint(matUv, uvDx, uvDy, layer, excludeWater);
+    slope = textureSampleLevel(slopeTex, linearSampler, matUv, i32(layer), 0.0).rg;
+
+    if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
+      let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+      let pMat = sampleMatFootprint(pMatUv, pUvDx, pUvDy, parentLayer, excludeWater);
+      let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
+      // Keep dry children from morphing into an all-water parent's colour/slope; waterState handles water.
+      let pDiffRgb = pMat.rgb - terrain.waterMaterial.rgb;
+      var pIsWater = 0.0;
+      if (dot(pDiffRgb, pDiffRgb) < 0.0064) {
+        pIsWater =
+          (1.0 - smoothstep(0.01, 0.08, length(pDiffRgb))) *
+          (1.0 - smoothstep(0.02, 0.12, abs(pMat.a - terrain.waterMaterial.a)));
+      }
+      mat = mix(mat, mix(pMat, mat, pIsWater), morph);
+      slope = mix(slope, mix(pSlope, slope, pIsWater), morph);
+    }
+
+    mat = mix(mat, terrain.waterMaterial, shoreWater);
+    slope = slope * (1.0 - shoreWater);
+  }
   // Display coastal seabed fallback on suppressed water-tagged texels only after morph pIsWater
   // filtering so dry children morphing toward water parents retain their true land material.
   if (suppressFrac > 0.0 && waterClearanceM < 12.0) {
-    let isWaterTexel =
-      (1.0 - smoothstep(0.01, 0.08, length(mat.rgb - terrain.waterMaterial.rgb))) *
-      (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
-    if (isWaterTexel > 0.99) {
-      let seabedMix = suppressFrac * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-      mat = mix(mat, terrain.seabedMaterial, seabedMix);
-    } else if (mat.a < 0.78 && waterClearanceM < 12.0) {
-      var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
-      if (morph > 0.0 && (packedParent & 0x80000000u) != 0u) {
-        let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
-        let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
-        cleanMat = mix(cleanMat, cleanParent, morph);
+    let wDiffRgb = mat.rgb - terrain.waterMaterial.rgb;
+    if (dot(wDiffRgb, wDiffRgb) < 0.0064 || mat.a < 0.78) {
+      let isWaterTexel =
+        (1.0 - smoothstep(0.01, 0.08, length(wDiffRgb))) *
+        (1.0 - smoothstep(0.02, 0.12, abs(mat.a - terrain.waterMaterial.a)));
+      if (isWaterTexel > 0.99) {
+        let seabedMix = suppressFrac * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+        mat = mix(mat, terrain.seabedMaterial, seabedMix);
+      } else if (mat.a < 0.78) {
+        var cleanMat = sampleMatSuppressed(matUv, layer, suppressFrac);
+        if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
+          let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
+          let cleanParent = sampleMatSuppressed(pMatUv, parentLayer, suppressFrac);
+          cleanMat = mix(cleanMat, cleanParent, morph);
+        }
+        mat = cleanMat;
+      } else if (isWaterTexel > 0.0) {
+        let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
+        mat = mix(mat, terrain.seabedMaterial, seabedMix);
       }
-      mat = cleanMat;
-    } else if (isWaterTexel > 0.0) {
-      let seabedMix = suppressFrac * isWaterTexel * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
-      mat = mix(mat, terrain.seabedMaterial, seabedMix);
     }
   }
 
@@ -736,7 +773,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let H = normalize(L + V);
     let ndoth = max(dot(N, H), 0.0);
     var landSpec = vec3<f32>(0.0);
-    if (ndoth > 1e-4) {
+    if (shoreWater < 0.999 && ndoth > 1e-4) {
       let shininess = mix(96.0, 4.0, roughness * roughness);
       let specWeight = mix(0.32, 0.02, roughness);
       landSpec = sunCol * (pow(ndoth, shininess) * specWeight * sunVis);
@@ -797,7 +834,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Gated by `terrain.detail.y > 0` so M1 flat-water baselines stay bit-for-bit unchanged.
   if (shoreWater > 0.01 && terrain.detail.y > 0.0 && distM > 2000.0) {
     let Vw = -in.camRelPos * invDist;
-    let nw = normalize(vec3<f32>(-sinTheta, 0.0, cosTheta));
+    let nw = vec3<f32>(-sinTheta, 0.0, cosTheta);
     let ndotvW = clamp(dot(nw, Vw), 0.001, 1.0);
     let omv = 1.0 - ndotvW;
     let omv2 = omv * omv;
@@ -806,7 +843,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let rUp = clamp(dot(Rw, nw), 0.0, 1.0);
     let horizonLift = pow(1.0 - rUp, 2.2);
     let skyLight = clamp(L.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
-    let sunFwd = pow(max(dot(Rw, L), 0.0), 6.0) * sunVis;
+    let sunFwdBase = max(dot(Rw, L), 0.0);
+    let sunFwd2 = sunFwdBase * sunFwdBase;
+    let sunFwd = (sunFwd2 * sunFwd2 * sunFwd2) * sunVis;
     let skyZenith = vec3<f32>(0.10, 0.17, 0.30);
     let skyHorizon = vec3<f32>(0.36, 0.48, 0.66);
     let skyBase = mix(skyZenith, skyHorizon, horizonLift);

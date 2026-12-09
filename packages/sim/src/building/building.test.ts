@@ -6,19 +6,27 @@ import { createWorld, setRing } from '../core/world.ts';
 import { createFlatGround } from '../player/capsule.ts';
 import {
   BUDGET_BUILDING_TICK_MS,
+  BUILDING_AUTHOR_LOCAL,
   BUILDING_FLAG,
   BUILDING_GRID_M,
   BUILDING_PART_KIND_ID,
+  BUILDING_PART_SPECS,
   BUILDING_STEP_H_M,
   buildingEnabled,
   system as buildingSystem,
   exportWorldBuildingSnapshot,
   getBuildingInstanceBuffer,
   getBuildingLog,
+  getBuildingPartSpec,
   getBuildingState,
   importWorldBuildingSnapshot,
   placeWorldBuildingPart,
+  RingBuildingLog,
   removeWorldBuildingPart,
+  replayBuildingOps,
+  rollbackWorldBuildingByAuthor,
+  sanitizeBuildingAuthor,
+  sanitizeBuildingAuthorKind,
   setBuildingEnabled,
   setBuildingGround,
   snapBuildingGridPos,
@@ -531,5 +539,298 @@ describe('sim/building (#1370)', () => {
         0,
       ),
     ).toThrow(RangeError);
+  });
+
+  it('guards prototype-key catalog lookups, frozen specs, overflowing coords, atomic snapshots, and out-of-band imports', () => {
+    expect(Object.isFrozen(BUILDING_PART_SPECS)).toBe(true);
+    expect(Object.isFrozen(getBuildingPartSpec('stone-wall'))).toBe(true);
+    for (const bad of ['__proto__', 'constructor', 'toString', 'not-a-part']) {
+      expect(() => getBuildingPartSpec(bad as never)).toThrow(RangeError);
+    }
+
+    // snapBuildingGridPos returns zeroed finite RingPos instead of propagating NaN/overflow.
+    const nanSnap = snapBuildingGridPos({ ts0: 1e308, s: 0, u: Number.NaN, h: 0 }, 1000);
+    expect(nanSnap).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    const outSnap = { ts0: 99, s: 99, u: 99, h: 99 };
+    expect(snapBuildingGridPos({ ts0: Number.NaN, s: 0, u: 0, h: 0 }, 1000, outSnap)).toBe(outSnap);
+    expect(outSnap).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+
+    const spec = makeRing();
+    const w = createWorld([BUILDING_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 0, u: 0, h: 1.8 }, [0, 0]);
+    setBuildingGround(w, createFlatGround(spec.circumferenceM, 0));
+
+    // Null req and huge >1e15 coords reject safely.
+    expect(placeWorldBuildingPart(w, null as never)).toEqual({
+      placed: false,
+      reason: 'invalid-part',
+    });
+    expect(
+      placeWorldBuildingPart(w, {
+        kind: 'stone-wall',
+        pos: { ts0: 1e20, s: 0, u: 0, h: 0 },
+      }),
+    ).toEqual({ placed: false, reason: 'invalid-pos' });
+
+    // Place one valid part, then verify atomic snapshot rejection & out-of-band filtering.
+    expect(
+      placeWorldBuildingPart(w, {
+        kind: 'stone-wall',
+        pos: { ts0: 0, s: 2, u: 0, h: 0 },
+      }).placed,
+    ).toBe(true);
+    expect(importWorldBuildingSnapshot(w, [])).toBe(false);
+    expect(importWorldBuildingSnapshot(w, { v: 1, nextId: 2, parts: 'bad' })).toBe(false);
+    expect(getBuildingLog(w).parts).toHaveLength(1);
+
+    // Out-of-bounds u parts are dropped cleanly during importWorldBuildingSnapshot.
+    expect(
+      importWorldBuildingSnapshot(w, {
+        v: 1,
+        nextId: 5,
+        parts: [
+          {
+            id: 1,
+            kind: 'stone-wall',
+            pos: { ts0: 0, s: 2, u: spec.widthM * 0.5 + 100, h: 0 },
+            yawRad: 0,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            patina: 0,
+            seed: 1,
+            createdTick: 0,
+          },
+          {
+            id: 2,
+            kind: 'timber-beam',
+            pos: { ts0: 0, s: 4, u: 0, h: 0 },
+            yawRad: 0,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            patina: 0,
+            seed: 2,
+            createdTick: 0,
+          },
+        ],
+      }),
+    ).toBe(true);
+    expect(getBuildingLog(w).parts.map((p) => p.pos.s)).toEqual([4]);
+
+    // evaluateEnclosedShelterInto skips manually corrupted parts with prototype kind without throwing.
+    const shelterOut = {
+      sheltered: false,
+      shelterCenter: null,
+      radiusM: 8,
+      wallCount: 0,
+      roofCount: 0,
+    };
+    evaluateEnclosedShelterInto(
+      [
+        {
+          id: 99,
+          kind: 'shelter-beacon',
+          kindId: 4,
+          pos: { ts0: 0, s: 0, u: 0, h: 0 },
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          enclosed: false,
+          patina: 0,
+          seed: 1,
+          createdTick: 0,
+        },
+        {
+          id: 100,
+          kind: 'constructor' as never,
+          kindId: 99,
+          pos: { ts0: 0, s: 2, u: 0, h: 0 },
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          enclosed: false,
+          patina: 0,
+          seed: 2,
+          createdTick: 0,
+        },
+      ],
+      spec.circumferenceM,
+      null,
+      shelterOut,
+    );
+    expect(shelterOut.sheltered).toBe(false);
+  });
+
+  it('records authored op-log entries, rolls back placements and removals, and defends against tampered snapshots', () => {
+    expect(sanitizeBuildingAuthor(undefined)).toBe(BUILDING_AUTHOR_LOCAL);
+    expect(sanitizeBuildingAuthor('__proto__')).toBe(BUILDING_AUTHOR_LOCAL);
+    expect(sanitizeBuildingAuthor('  agent:builder\u0000 ')).toBe('agent:builder');
+    expect(sanitizeBuildingAuthor('x'.repeat(100)).length).toBe(64);
+    expect(sanitizeBuildingAuthorKind('agent')).toBe('agent');
+    expect(sanitizeBuildingAuthorKind('human')).toBe('human');
+    expect(sanitizeBuildingAuthorKind('bot')).toBe('human');
+
+    const spec = makeRing();
+    const ground = createFlatGround(0);
+    const w = createWorld([BUILDING_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 0, u: 0, h: 1.8 }, [0, 0]);
+    setBuildingGround(w, ground);
+
+    const pAlice = placeWorldBuildingPart(w, {
+      kind: 'stone-wall',
+      pos: { ts0: 0, s: 2, u: 0, h: 0 },
+      author: 'alice',
+      authorKind: 'human',
+    });
+    const pGriefer = placeWorldBuildingPart(w, {
+      kind: 'timber-beam',
+      pos: { ts0: 0, s: 4, u: 0, h: 0 },
+      author: 'griefer',
+      authorKind: 'agent',
+    });
+    expect(pAlice.placed).toBe(true);
+    expect(pGriefer.placed).toBe(true);
+    expect(pAlice.part?.author).toBe('alice');
+    expect(pAlice.part?.seq).toBe(1);
+    expect(pGriefer.part?.author).toBe('griefer');
+    expect(pGriefer.part?.authorKind).toBe('agent');
+    expect(pGriefer.part?.seq).toBe(2);
+
+    // Griefer deletes Alice's wall.
+    expect(
+      removeWorldBuildingPart(w, pAlice.part?.id ?? 0, {
+        author: 'griefer',
+        authorKind: 'agent',
+      }),
+    ).toBe(true);
+    expect(getBuildingLog(w).parts.map((p) => p.id)).toEqual([pGriefer.part?.id]);
+    expect(getBuildingLog(w).opsByAuthor('griefer')).toHaveLength(2);
+
+    // Snapshot round-trip preserves op-log so rollback works after reload too.
+    const snap = exportWorldBuildingSnapshot(w);
+    expect(snap.ops).toHaveLength(3);
+    expect(snap.nextSeq).toBe(4);
+    const w2 = createWorld([BUILDING_FLAG]);
+    setRing(w2, spec, { ts0: 0, s: 0, u: 0, h: 1.8 }, [0, 0]);
+    setBuildingGround(w2, ground);
+    expect(importWorldBuildingSnapshot(w2, snap)).toBe(true);
+
+    // Rolling back 'griefer' removes their beam AND restores Alice's deleted wall.
+    const rb = rollbackWorldBuildingByAuthor(w2, 'griefer');
+    expect(rb).toEqual({
+      author: 'griefer',
+      removedOps: 2,
+      removedParts: 1,
+      restoredParts: 1,
+    });
+    expect(getBuildingLog(w2).parts.map((p) => p.id)).toEqual([pAlice.part?.id]);
+    expect(getBuildingState(w2).count).toBe(1);
+
+    // Standalone replayBuildingOps matches excluding 'griefer'.
+    const replayed = replayBuildingOps(snap.ops ?? [], spec.circumferenceM, {
+      excludeAuthor: 'griefer',
+      maxAbsUM: spec.widthM * 0.5,
+    });
+    expect(replayed.map((p) => p.id)).toEqual([pAlice.part?.id]);
+
+    // Bounded op-log eviction folds oldest ops into baseline so rollback still removes evicted parts.
+    const compactLog = new RingBuildingLog();
+    compactLog.maxOps = 2;
+    const playerPos = { ts0: 0, s: 0, u: 0, h: 1.8 };
+    const e1 = compactLog.place(
+      { kind: 'stone-wall', pos: { ts0: 0, s: 2, u: 0, h: 0 }, author: 'griefer' },
+      spec,
+      playerPos,
+      ground,
+      1,
+    );
+    compactLog.place(
+      { kind: 'stone-wall', pos: { ts0: 0, s: 4, u: 0, h: 0 }, author: 'alice' },
+      spec,
+      playerPos,
+      ground,
+      2,
+    );
+    compactLog.place(
+      { kind: 'stone-wall', pos: { ts0: 0, s: 6, u: 0, h: 0 }, author: 'alice' },
+      spec,
+      playerPos,
+      ground,
+      3,
+    );
+    expect(e1.placed).toBe(true);
+    expect(compactLog.ops).toHaveLength(2);
+    const evictedRb = compactLog.rollbackByAuthor('griefer');
+    expect(evictedRb.removedParts).toBe(1);
+    expect(compactLog.parts.map((p) => p.author)).toEqual(['alice', 'alice']);
+
+    // Tampered snapshot whose ops try to resurrect a phantom part NOT in snap.parts is ignored cleanly.
+    const tampered = {
+      v: 1,
+      nextId: 10,
+      nextSeq: 5,
+      parts: [
+        {
+          id: 1,
+          kind: 'stone-wall',
+          pos: { ts0: 0, s: 2, u: 0, h: 0 },
+          yawRad: 0,
+          scaleX: 1,
+          scaleY: 1,
+          scaleZ: 1,
+          patina: 0,
+          seed: 1,
+          createdTick: 0,
+          author: 'alice',
+        },
+      ],
+      ops: [
+        {
+          kind: 'place',
+          seq: 1,
+          tick: 0,
+          author: 'alice',
+          authorKind: 'human',
+          part: {
+            id: 1,
+            kind: 'stone-wall',
+            pos: { ts0: 0, s: 2, u: 0, h: 0 },
+            yawRad: 0,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            patina: 0,
+            seed: 1,
+            createdTick: 0,
+          },
+        },
+        {
+          kind: 'place',
+          seq: 2,
+          tick: 0,
+          author: 'alice',
+          authorKind: 'human',
+          part: {
+            id: 99,
+            kind: 'stone-wall',
+            pos: { ts0: 0, s: 8, u: 0, h: 0 },
+            yawRad: 0,
+            scaleX: 1,
+            scaleY: 1,
+            scaleZ: 1,
+            patina: 0,
+            seed: 99,
+            createdTick: 0,
+          },
+        },
+      ],
+    };
+    const tamperLog = new RingBuildingLog();
+    expect(tamperLog.importSnapshot(tampered, spec.circumferenceM, spec.widthM * 0.5)).toBe(true);
+    expect(tamperLog.ops).toHaveLength(0);
+    expect(tamperLog.parts.map((p) => p.id)).toEqual([1]);
   });
 });

@@ -31,13 +31,14 @@ class SystemSpaceProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<SystemSpaceWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<SystemSpaceWorkletOptions>;
     if (opts.initialParams) sanitizeSystemSpaceAudioParams(opts.initialParams, this.#params);
     this.#voice = new SystemSpaceVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<SystemSpaceWorkletIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<SystemSpaceWorkletIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: SystemSpaceWorkletIn): void {
+  #onMessage(m: SystemSpaceWorkletIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeSystemSpaceAudioParams(this.#params, m.params);
@@ -56,7 +57,11 @@ class SystemSpaceProcessor extends AudioWorkletProcessor {
           activeVoices: this.#voice.activeVoices,
           totalEvents: this.#voice.totalEvents,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':
@@ -72,7 +77,15 @@ class SystemSpaceProcessor extends AudioWorkletProcessor {
     if (!left) return true;
     const right = out[1] ?? null;
     this.#voice.render(left, right, left.length, this.#params);
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    for (let c = 2; c < out.length; c++) {
+      const ch = out[c];
+      if (!ch) continue;
+      if (ch.length === left.length) ch.set(left);
+      else {
+        const copyLen = Math.min(ch.length, left.length);
+        for (let i = 0; i < copyLen; i++) ch[i] = left[i] ?? 0;
+      }
+    }
     this.#blocks++;
     return true;
   }

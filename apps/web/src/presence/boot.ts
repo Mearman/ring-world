@@ -32,6 +32,7 @@ import {
   type UiPresenceBeacon,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sectorOf } from '../world.ts';
 import {
   createPresencePrefStore,
@@ -117,37 +118,37 @@ function safeSNorm(pos: RingPos, circumferenceM: number): number {
   return Number.isFinite(ratio) ? floorMod(ratio, 1) : 0;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el) return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName;
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = (el as HTMLInputElement).type;
-    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-  }
-  return false;
-}
-
-/**
- * Guards `KeyU` against open modal dialogs, typing inputs, modifier/repeat keys, and clean-view
- * mode (`.aw-clean`), matching `docs/tasks/sky-arch-beacons.md`.
- */
 export function shouldIgnorePresenceHotkey(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
   if (!e) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableTarget(e.target) || isEditableTarget(doc?.activeElement ?? null)) return true;
-  if (doc?.querySelector?.('dialog[open]') != null) return true;
+  let pathTarget: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
   if (
-    doc?.documentElement?.classList?.contains('aw-clean') ||
-    doc?.querySelector?.('.aw-ui.aw-clean') != null
+    isEditableKeyTarget(pathTarget) ||
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(doc?.activeElement ?? null)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
   }
   return false;
 }
@@ -189,40 +190,56 @@ export function attachSkyArchBeacons(
   const usingDemoFeed = opts.createFeed === undefined;
 
   const currentPose = (): RingPos => {
-    const live = app.readLiveView();
-    if (live && isFinitePos(live.pos)) return live.pos;
-    const snap = app.readCurrentView?.();
-    if (snap && isFinitePos(snap.pos)) return snap.pos;
+    try {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos)) return live.pos;
+    } catch {
+      // Fall back to snapshot/cached pose if readLiveView throws.
+    }
+    try {
+      const snap = app.readCurrentView?.();
+      if (snap && isFinitePos(snap.pos)) return snap.pos;
+    } catch {
+      // Fall back to cached pose if readCurrentView throws.
+    }
     return lastViewPos;
   };
 
   const readViewInto = (out: ViewState): boolean => {
-    if (stopped || !out) return false;
-    const live = app.readLiveView();
-    if (live && isFinitePos(live.pos) && isFiniteLook(live.look)) {
-      out.ts0 = live.pos.ts0;
-      out.s = live.pos.s;
-      out.u = live.pos.u;
-      out.h = live.pos.h;
-      out.yaw = live.look[0];
-      out.pitch = live.look[1];
-      out.fovRad = DEFAULT_FOV_RAD;
-      out.tick = Number.isFinite(live.tick) ? live.tick : 0;
-      out.timeS = lastSimTimeS;
-      return true;
+    if (stopped || !out || typeof out !== 'object') return false;
+    try {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos) && isFiniteLook(live.look)) {
+        out.ts0 = live.pos.ts0;
+        out.s = live.pos.s;
+        out.u = live.pos.u;
+        out.h = live.pos.h;
+        out.yaw = live.look[0];
+        out.pitch = live.look[1];
+        out.fovRad = DEFAULT_FOV_RAD;
+        out.tick = Number.isFinite(live.tick) ? live.tick : 0;
+        out.timeS = lastSimTimeS;
+        return true;
+      }
+    } catch {
+      // Fall through to cached snapshot read.
     }
-    const snap = app.readCurrentView?.();
-    if (snap && isFinitePos(snap.pos) && isFiniteLook(snap.look)) {
-      out.ts0 = snap.pos.ts0;
-      out.s = snap.pos.s;
-      out.u = snap.pos.u;
-      out.h = snap.pos.h;
-      out.yaw = snap.look[0];
-      out.pitch = snap.look[1];
-      out.fovRad = DEFAULT_FOV_RAD;
-      out.tick = 0;
-      out.timeS = Number.isFinite(snap.timeS) ? snap.timeS : lastSimTimeS;
-      return true;
+    try {
+      const snap = app.readCurrentView?.();
+      if (snap && isFinitePos(snap.pos) && isFiniteLook(snap.look)) {
+        out.ts0 = snap.pos.ts0;
+        out.s = snap.pos.s;
+        out.u = snap.pos.u;
+        out.h = snap.pos.h;
+        out.yaw = snap.look[0];
+        out.pitch = snap.look[1];
+        out.fovRad = DEFAULT_FOV_RAD;
+        out.tick = 0;
+        out.timeS = Number.isFinite(snap.timeS) ? snap.timeS : lastSimTimeS;
+        return true;
+      }
+    } catch {
+      // Return false when neither live nor snapshot view is readable.
     }
     return false;
   };
@@ -430,7 +447,7 @@ export function attachSkyArchBeacons(
   });
 
   const offRingChange = app.onRingChange?.((next) => {
-    if (stopped || !next) return;
+    if (stopped || !next || typeof next !== 'object' || Array.isArray(next)) return;
     if (isFinitePos(next.spawn)) lastViewPos = next.spawn;
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     if (next.spec) {
@@ -449,7 +466,7 @@ export function attachSkyArchBeacons(
   const onAction = (evt: Event): void => {
     if (stopped) return;
     const detail = (evt as CustomEvent<SkyArchBeaconsActionDetail | undefined>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     switch (detail.type) {
       case 'ready':
         publishPanel();
@@ -511,13 +528,17 @@ export function attachSkyArchBeacons(
   doc?.addEventListener(SKY_ARCH_BEACONS_ACTION_EVENT, onAction);
   win?.addEventListener('keydown', onKeyDown);
 
-  const initialView = app.readCurrentView?.();
-  if (initialView) {
-    if (isFinitePos(initialView.pos)) lastViewPos = initialView.pos;
-    if (Number.isFinite(initialView.timeS)) lastSimTimeS = initialView.timeS;
-  } else {
-    const live = app.readLiveView();
-    if (live && isFinitePos(live.pos)) lastViewPos = live.pos;
+  try {
+    const initialView = app.readCurrentView?.();
+    if (initialView) {
+      if (isFinitePos(initialView.pos)) lastViewPos = initialView.pos;
+      if (Number.isFinite(initialView.timeS)) lastSimTimeS = initialView.timeS;
+    } else {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos)) lastViewPos = live.pos;
+    }
+  } catch {
+    // Keep default zero view fallback if initial view read throws.
   }
 
   if (activeSpec) {

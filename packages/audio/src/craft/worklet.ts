@@ -31,13 +31,13 @@ class CraftAudioProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<CraftWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<CraftWorkletOptions>;
     if (opts.initialParams) sanitizeCraftAudioParams(opts.initialParams, this.#params);
     this.#voice = new CraftAudioVoice(sampleRate, this.#params);
-    this.port.onmessage = (ev: MessageEvent<CraftWorkletIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<CraftWorkletIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: CraftWorkletIn): void {
+  #onMessage(m: CraftWorkletIn | null | undefined): void {
     if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
@@ -57,7 +57,15 @@ class CraftAudioProcessor extends AudioWorkletProcessor {
     const right = out[1] ?? null;
 
     this.#voice.render(left, right, left.length, this.#params, this.#frame);
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    for (let c = 2; c < out.length; c++) {
+      const ch = out[c];
+      if (!ch) continue;
+      if (ch.length === left.length) ch.set(left);
+      else {
+        const copyLen = Math.min(ch.length, left.length);
+        for (let i = 0; i < copyLen; i++) ch[i] = left[i] ?? 0;
+      }
+    }
     return true;
   }
 }

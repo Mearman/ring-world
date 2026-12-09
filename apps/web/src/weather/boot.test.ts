@@ -4,11 +4,24 @@ import type {
   WeatherAudioHandle,
   WeatherParams,
 } from '@arcward/audio';
+import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachWeatherHud, shouldIgnoreWeatherHotkey, WEATHER_HUD_EVENT } from './boot.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
+import {
+  attachWeatherHud,
+  shouldIgnoreWeatherHotkey,
+  WEATHER_FLASH_EVENT,
+  WEATHER_HUD_EVENT,
+  type WeatherFlashDetail,
+} from './boot.ts';
+import {
+  attachWeatherRenderBridge,
+  WEATHER_PORT_FLAG,
+  type WeatherRenderSample,
+} from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
   let spec = ringSpecFromName(initialName).spec;
@@ -223,5 +236,281 @@ describe('weather/boot (#1369)', () => {
     ctrl.stop();
     // Budget 0.5 ms/poll; fails only at 10x (5.0 ms) per AGENTS.md rule 9.
     expect(perPollMs).toBeLessThan(5.0);
+  });
+
+  it('syncs ?flags=a11y-settings rain/thunder gains + mono and forwards thunder captions to WCAG HUD (#1824)', () => {
+    const { app } = makeFakeApp('amber-arc');
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const docEvents: CustomEvent[] = [];
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: CustomEvent) {
+        docEvents.push(ev);
+        for (const fn of [...(docListeners.get(ev.type) ?? [])]) fn(ev);
+        return true;
+      },
+    } as unknown as Document;
+
+    const paramUpdates: Record<string, unknown>[] = [];
+    let onThunder: ((ev: ThunderArrivalEvent) => void) | undefined;
+
+    const ctrl = attachWeatherHud(app, {
+      doc,
+      intervalMs: 0,
+      createAudio: (_spec, opts) => {
+        onThunder = opts.onThunderArrive;
+        return {
+          ready: Promise.resolve(),
+          output: {} as GainNode,
+          underruns: null,
+          setVolume: () => {},
+          setParams: (p) => paramUpdates.push({ ...p }),
+          scheduleThunder: () => true,
+          stats: async () => ({
+            blocks: 0,
+            activeDrops: 0,
+            pendingThunder: 0,
+            activeThunder: 0,
+            totalThunderArrived: 0,
+            underruns: null,
+          }),
+          stop: () => {},
+        } as WeatherAudioHandle;
+      },
+    });
+
+    ctrl.triggerThunder(2_400, -0.5, 0.9);
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: true, ambienceGain: 0.3, effectsGain: 0.6, uiGain: 1 },
+      }),
+    );
+    expect(paramUpdates.at(-1)).toMatchObject({
+      rainGain: 0.3,
+      thunderGain: 0.6,
+      mono: true,
+    });
+
+    onThunder?.({
+      kind: 'thunder',
+      label: 'Distant thunder',
+      direction: 'left',
+      distanceM: 2_400,
+      pan: -0.5,
+      intensity: 0.9,
+    });
+    expect(docEvents.find((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)?.detail).toMatchObject({
+      kind: 'weather-thunder',
+      label: 'Distant thunder',
+      direction: 'left',
+    });
+
+    ctrl.stop();
+    expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('streams live WeatherSample snapshots over renderPort into WeatherPass.setWeatherSample, clears on ring swap & stop()', async () => {
+    const { app, setTimeS, swapRing } = makeFakeApp('verdant-halo');
+    const scope = new EventTarget();
+    const hooks = attachWeatherRenderBridge(scope as unknown as WorkerScope, {});
+
+    const received: Array<WeatherRenderSample | null> = [];
+    const pass: RenderPass & { setWeatherSample(sample: WeatherRenderSample | null): void } = {
+      name: 'weather',
+      order: 330,
+      async init() {},
+      setRing() {},
+      encode() {},
+      destroy() {},
+      setWeatherSample(sample) {
+        received.push(sample);
+      },
+    };
+    if (!app.spec) throw new Error('expected spec');
+    hooks.onPasses?.([pass], app.spec);
+    expect(received).toEqual([null]);
+
+    const channel = new MessageChannel();
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { [WEATHER_PORT_FLAG]: true, port: channel.port2 },
+      }),
+    );
+
+    const ctrl = attachWeatherHud(app, {
+      intervalMs: 0,
+      enableAudio: false,
+      renderPort: channel.port1,
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 15));
+    await flush();
+    const s1 = ctrl.sampleNow();
+    await flush();
+    expect(received.at(-1)).toMatchObject({
+      precipKind: s1?.precipKind,
+      airDensity: s1?.airDensity,
+    });
+
+    setTimeS(2400);
+    const snap2 = ctrl.sampleNow();
+    await flush();
+    expect(received.at(-1)?.precipRate).toBeCloseTo(snap2?.precipRate ?? 0, 5);
+    expect(received.at(-1)?.tempC).toBeCloseTo(snap2?.tempC ?? 0, 5);
+
+    swapRing('lapis-reef');
+    if (app.spec) hooks.onRing?.(app.spec);
+    await flush();
+    const s3 = ctrl.sampleNow();
+    await flush();
+    expect(received.at(-1)).toMatchObject({
+      precipKind: s3?.precipKind,
+      airDensity: s3?.airDensity,
+    });
+
+    ctrl.stop();
+    await flush();
+    expect(received.at(-1)).toBeNull();
+    channel.port2.close();
+  });
+
+  it('publishes unified synoptic barometer telemetry and fires a clear-sky render + visual flash on Trigger Distant Strike (#2835)', () => {
+    const { app } = makeFakeApp('verdant-halo');
+    const flashesSent: Array<{ ringKey: string; intensity?: number }> = [];
+    const flashEvents: WeatherFlashDetail[] = [];
+
+    const makeFakeEl = (tag: string) => {
+      const classes = new Set<string>();
+      const attrs = new Map<string, string>();
+      const props = new Map<string, string>();
+      const children: unknown[] = [];
+      let removed = false;
+      const el = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        hidden: false,
+        type: '',
+        children,
+        get removed() {
+          return removed;
+        },
+        classList: {
+          add: (c: string) => classes.add(c),
+          remove: (c: string) => classes.delete(c),
+          contains: (c: string) => classes.has(c),
+        },
+        style: {
+          setProperty: (k: string, v: string) => props.set(k, v),
+          getPropertyValue: (k: string) => props.get(k) ?? '',
+        },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        append: (...nodes: unknown[]) => children.push(...nodes),
+        remove: () => {
+          removed = true;
+        },
+      };
+      return el;
+    };
+
+    const bodyChildren: ReturnType<typeof makeFakeEl>[] = [];
+    const doc = {
+      head: makeFakeEl('head'),
+      body: {
+        append: (...nodes: ReturnType<typeof makeFakeEl>[]) => bodyChildren.push(...nodes),
+      },
+      createElement: (tag: string) => makeFakeEl(tag),
+      getElementById: () => null,
+      querySelector: () => null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    let reducedMotion = false;
+    const win = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({
+        get matches() {
+          return reducedMotion;
+        },
+      }),
+      dispatchEvent: (ev: CustomEvent<WeatherFlashDetail>) => {
+        if (ev.type === WEATHER_FLASH_EVENT) flashEvents.push(ev.detail);
+        return true;
+      },
+    } as unknown as Window;
+
+    const ctrl = attachWeatherHud(app, {
+      doc,
+      win,
+      intervalMs: 0,
+      enableAudio: false,
+      renderSender: {
+        send() {},
+        triggerFlash(rk, intensity) {
+          flashesSent.push({ ringKey: rk, intensity });
+        },
+        clear() {},
+        close() {},
+      },
+    });
+
+    const snap = ctrl.sampleNow();
+    expect(snap).not.toBeNull();
+    expect(Number.isFinite(snap?.pressureHpa)).toBe(true);
+    expect(snap?.pressureReadout).toMatch(/hPa/);
+    expect(snap?.forecastSummary.length).toBeGreaterThan(0);
+
+    // Distant strike works even with audio disabled and in clear sky: sends GPU flash + activates overlay.
+    expect(ctrl.triggerThunder(1_400, 0.25, 0.85)).toBe(true);
+    expect(flashesSent).toHaveLength(1);
+    expect(flashesSent[0]?.intensity).toBeCloseTo(0.85, 5);
+    expect(flashEvents).toHaveLength(1);
+    expect(flashEvents[0]?.visualSuppressed).toBe(false);
+    expect(flashEvents[0]?.delayS).toBeCloseTo(1_400 / 343, 3);
+
+    const flashEl = bodyChildren.find((el) => el.className === 'aw-weather-flash');
+    expect(flashEl).toBeDefined();
+    expect(flashEl?.classList.contains('aw-weather-flash-on')).toBe(true);
+
+    // Immediate second strike inside WCAG 1200 ms window suppresses repeat flash.
+    expect(ctrl.triggerThunder(1_400, -0.3, 0.9)).toBe(true);
+    expect(flashEvents.at(-1)?.visualSuppressed).toBe(true);
+
+    // Under prefers-reduced-motion, visual overlay flash is suppressed while event records suppression.
+    reducedMotion = true;
+    expect(ctrl.triggerThunder(1_400, -0.3, 0.9)).toBe(true);
+    expect(flashEvents.at(-1)?.visualSuppressed).toBe(true);
+
+    ctrl.stop();
+    expect(flashEl?.removed).toBe(true);
+
+    // Vacuum ring rejects atmospheric lightning cleanly.
+    const { app: vacApp } = makeFakeApp('verdant-halo');
+    const baseSpec = vacApp.spec;
+    if (!baseSpec) throw new Error('expected spec');
+    const vacSpec = {
+      ...baseSpec,
+      atmosphere: { ...baseSpec.atmosphere, density: 0 },
+    };
+    Object.defineProperty(vacApp, 'spec', { get: () => vacSpec });
+    const vacCtrl = attachWeatherHud(vacApp, { intervalMs: 0, enableAudio: false });
+    expect(vacCtrl.triggerThunder(1_400, 0.25, 0.85)).toBe(false);
+    vacCtrl.stop();
   });
 });

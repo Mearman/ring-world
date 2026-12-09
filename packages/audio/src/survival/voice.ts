@@ -17,6 +17,11 @@ import {
   type SurvivalAudioParams,
   type SurvivalCueKind,
 } from './types.ts';
+import {
+  getSurvivalWasmRuntime,
+  SURVIVAL_WASM_MAX_CHUNK,
+  type SurvivalWasmRuntime,
+} from './wasm/index.ts';
 
 const POOL_SIZE = 8;
 
@@ -147,8 +152,9 @@ export class SurvivalVoice {
     this.#breathBp.set(620, 1.4, this.#sr);
     this.#shelterLp.set(240, Math.SQRT1_2, this.#sr);
     this.#cueNoiseBp.set(1600, 1.1, this.#sr);
-    if (initialParams) {
-      this.#smoothedAir = initialParams.airDensity > SURVIVAL_VACUUM_DENSITY ? 1 : 0;
+    if (initialParams && typeof initialParams === 'object') {
+      this.#smoothedAir =
+        clampFinite(initialParams.airDensity, 0, 5, 0) > SURVIVAL_VACUUM_DENSITY ? 1 : 0;
       this.#smoothedPressurized = initialParams.pressurized ? 1 : 0;
       this.#smoothedShelter = clamp01(initialParams.shelterEnclosure);
     }
@@ -221,13 +227,26 @@ export class SurvivalVoice {
   /** Renders `frames` samples into stereo `(left, right)` strictly allocation-free. */
   render(
     left: Float32Array,
-    right: Float32Array,
+    right: Float32Array | null,
     frames: number,
     params: Readonly<SurvivalAudioParams>,
   ): void {
-    const requested = Number.isFinite(frames) ? Math.floor(frames) : 0;
-    const n = Math.max(0, Math.min(requested, left.length, right.length));
+    if (
+      !(left instanceof Float32Array) ||
+      (right !== null && !(right instanceof Float32Array)) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
+    const requested = Math.floor(frames);
+    const n = Math.max(0, Math.min(requested, left.length, right ? right.length : left.length));
     if (n <= 0) return;
+    if (!params || typeof params !== 'object') {
+      left.fill(0, 0, n);
+      if (right) right.fill(0, 0, n);
+      return;
+    }
 
     const dt = 1 / this.#sr;
     const airDensity = clampFinite(params.airDensity, 0, 5, 0);
@@ -284,7 +303,7 @@ export class SurvivalVoice {
       this.#cueNoiseBp.reset();
       for (let i = 0; i < n; i++) {
         left[i] = 0;
-        right[i] = 0;
+        if (right) right[i] = 0;
       }
       return;
     }
@@ -311,8 +330,161 @@ export class SurvivalVoice {
     const hearthHzA = 98 + 18 * warmth;
     const hearthHzB = hearthHzA * 1.498;
 
-    const mono = Boolean(params.mono);
+    const mono = Boolean(params.mono) || right === null;
+    const rt = getSurvivalWasmRuntime();
+    if (rt !== null) {
+      this.#renderWasm(
+        rt,
+        left,
+        right,
+        n,
+        dt,
+        breathHz,
+        heartHz,
+        hearthHzA,
+        hearthHzB,
+        hasAir,
+        mono,
+        anyActiveSlot,
+      );
+      return;
+    }
 
+    this.#renderTs(left, right, n, dt, breathHz, heartHz, hearthHzA, hearthHzB, hasAir, mono);
+  }
+
+  #initCueTable(rt: SurvivalWasmRuntime): void {
+    const table = rt.cueTable;
+    for (let i = 0; i < CUE_PROFILES.length; i++) {
+      const p = CUE_PROFILES[i];
+      if (!p) continue;
+      const base = i * 5;
+      table[base] = p.baseFreqHz;
+      table[base + 1] = p.endFreqHz - p.baseFreqHz;
+      table[base + 2] = p.harmonicRatio;
+      table[base + 3] = p.harmonicMix;
+      table[base + 4] = p.noiseMix;
+    }
+    rt.cueTableReady = true;
+  }
+
+  #renderWasm(
+    rt: SurvivalWasmRuntime,
+    left: Float32Array,
+    right: Float32Array | null,
+    n: number,
+    dt: number,
+    breathHz: number,
+    heartHz: number,
+    hearthHzA: number,
+    hearthHzB: number,
+    hasAir: boolean,
+    mono: boolean,
+    anyActiveSlot: boolean,
+  ): void {
+    if (!rt.cueTableReady) this.#initCueTable(rt);
+
+    rt.rng[0] = this.#rng.rng;
+    rt.i32[1] = hasAir ? 1 : 0;
+    rt.i32[2] = mono ? 1 : 0;
+    rt.i32[3] = anyActiveSlot ? 1 : 0;
+
+    const f = rt.f64;
+    f[0] = dt;
+    f[1] = this.#breathPhase;
+    f[2] = breathHz * dt;
+    f[3] = this.#smoothedBreathAmp;
+    f[4] = this.#heartPhase;
+    f[5] = heartHz * dt;
+    f[6] = this.#smoothedHeartAmp;
+    f[7] = this.#hearthPhaseA;
+    f[8] = this.#hearthPhaseB;
+    f[9] = hearthHzA * dt;
+    f[10] = hearthHzB * dt;
+    f[11] = this.#smoothedShelter;
+
+    f[12] = this.#breathBp.ic1;
+    f[13] = this.#breathBp.ic2;
+    f[14] = this.#breathBp.a1;
+    f[15] = this.#breathBp.a2;
+    f[16] = this.#breathBp.a3;
+
+    f[17] = this.#shelterLp.ic1;
+    f[18] = this.#shelterLp.ic2;
+    f[19] = this.#shelterLp.a1;
+    f[20] = this.#shelterLp.a2;
+    f[21] = this.#shelterLp.a3;
+
+    f[22] = this.#cueNoiseBp.ic1;
+    f[23] = this.#cueNoiseBp.ic2;
+    f[24] = this.#cueNoiseBp.a1;
+    f[25] = this.#cueNoiseBp.a2;
+    f[26] = this.#cueNoiseBp.a3;
+
+    if (anyActiveSlot) {
+      rt.slotCode.set(this.#slotCode);
+      rt.slotInternal.set(this.#slotInternal);
+      rt.slotAgeS.set(this.#slotAgeS);
+      rt.slotDecayS.set(this.#slotDecayS);
+      rt.slotAmp.set(this.#slotAmp);
+      rt.slotLeftGain.set(this.#slotLeftGain);
+      rt.slotRightGain.set(this.#slotRightGain);
+      rt.slotPhaseA.set(this.#slotPhaseA);
+      rt.slotPhaseB.set(this.#slotPhaseB);
+    }
+
+    if (n === 128) {
+      rt.exports.renderBlock(128);
+      left.set(rt.outL128, 0);
+      if (right) right.set(rt.outR128, 0);
+    } else {
+      let offset = 0;
+      while (offset < n) {
+        const chunk = Math.min(n - offset, SURVIVAL_WASM_MAX_CHUNK);
+        rt.exports.renderBlock(chunk);
+        const outL = rt.outL;
+        const outR = rt.outR;
+        for (let k = 0; k < chunk; k++) {
+          left[offset + k] = outL[k] ?? 0;
+          if (right) right[offset + k] = outR[k] ?? 0;
+        }
+        offset += chunk;
+      }
+    }
+
+    this.#rng.rng = rt.rng[0] || 1;
+    this.#breathPhase = f[1] ?? 0;
+    this.#heartPhase = f[4] ?? 0;
+    this.#hearthPhaseA = f[7] ?? 0;
+    this.#hearthPhaseB = f[8] ?? 0;
+
+    this.#breathBp.ic1 = f[12] ?? 0;
+    this.#breathBp.ic2 = f[13] ?? 0;
+    this.#shelterLp.ic1 = f[17] ?? 0;
+    this.#shelterLp.ic2 = f[18] ?? 0;
+    this.#cueNoiseBp.ic1 = f[22] ?? 0;
+    this.#cueNoiseBp.ic2 = f[23] ?? 0;
+
+    if (anyActiveSlot) {
+      this.#slotAgeS.set(rt.slotAgeS);
+      this.#slotAmp.set(rt.slotAmp);
+      this.#slotPhaseA.set(rt.slotPhaseA);
+      this.#slotPhaseB.set(rt.slotPhaseB);
+    }
+  }
+
+  #renderTs(
+    left: Float32Array,
+    right: Float32Array | null,
+    n: number,
+    dt: number,
+    breathHz: number,
+    heartHz: number,
+    hearthHzA: number,
+    hearthHzB: number,
+    hasAir: boolean,
+    mono: boolean,
+  ): void {
     for (let i = 0; i < n; i++) {
       let l = 0;
       let r = 0;
@@ -404,12 +576,12 @@ export class SurvivalVoice {
       }
 
       if (mono) {
-        const m = 0.5 * (l + r);
-        left[i] = flushDenormal(m);
-        right[i] = flushDenormal(m);
+        const m = flushDenormal(0.5 * (l + r));
+        left[i] = m;
+        if (right) right[i] = m;
       } else {
         left[i] = flushDenormal(l);
-        right[i] = flushDenormal(r);
+        if (right) right[i] = flushDenormal(r);
       }
     }
 

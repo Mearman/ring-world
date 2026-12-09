@@ -30,13 +30,14 @@ class TransitProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<TransitWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<TransitWorkletOptions>;
     if (opts.initialParams) sanitizeTransitAudioParams(opts.initialParams, this.#params);
     this.#voice = new TransitVoice(sampleRate, opts.seed ?? 0x71a2_5170, this.#params);
-    this.port.onmessage = (ev: MessageEvent<TransitAudioIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<TransitAudioIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: TransitAudioIn): void {
+  #onMessage(m: TransitAudioIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeTransitAudioParams(this.#params, m.params);
@@ -52,7 +53,11 @@ class TransitProcessor extends AudioWorkletProcessor {
           activeTriggers: this.#voice.activeTriggers,
           totalTriggers: this.#voice.totalTriggers,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':
@@ -68,7 +73,15 @@ class TransitProcessor extends AudioWorkletProcessor {
     if (!left) return true;
     const right = out[1] ?? null;
     this.#voice.render(left, right, left.length, this.#params);
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    for (let c = 2; c < out.length; c++) {
+      const ch = out[c];
+      if (!ch) continue;
+      if (ch.length === left.length) ch.set(left);
+      else {
+        const copyLen = Math.min(ch.length, left.length);
+        for (let i = 0; i < copyLen; i++) ch[i] = left[i] ?? 0;
+      }
+    }
     this.#blocks++;
     return true;
   }

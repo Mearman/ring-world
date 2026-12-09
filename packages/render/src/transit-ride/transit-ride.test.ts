@@ -2,7 +2,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { flag, TRANSIT_RIDE_PASS_ORDER, TransitRidePass } from './pass.ts';
+import {
+  flag,
+  TRANSIT_RIDE_PASS_ORDER,
+  TRANSIT_RIDE_SHADER_WGSL,
+  TransitRidePass,
+} from './pass.ts';
 import {
   computeTransitRideUniformsInto,
   createTransitRidePackResult,
@@ -221,7 +226,11 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     // 2. Sync createRenderPipeline fallback works when createRenderPipelineAsync is absent.
     const { device, raw } = makeMockDevice();
     (raw as unknown as Record<string, unknown>).createRenderPipelineAsync = undefined;
-    const syncPipe = vi.fn(() => ({ label: 'sync-transit-ride' }));
+    const syncDescs: GPURenderPipelineDescriptor[] = [];
+    const syncPipe = vi.fn((desc: GPURenderPipelineDescriptor) => {
+      syncDescs.push(desc);
+      return { label: desc.label ?? 'sync-transit-ride' };
+    });
     (raw as unknown as Record<string, unknown>).createRenderPipeline = syncPipe;
     const throwingBufDestroy = vi.fn(() => {
       throw new Error('lost-device buffer destroy');
@@ -230,7 +239,10 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
 
     const pass = new TransitRidePass();
     await pass.init(device, debugRing());
-    expect(syncPipe).toHaveBeenCalledTimes(1);
+    expect(syncPipe).toHaveBeenCalledTimes(2);
+    expect(syncDescs[0]?.depthStencil).toBeUndefined();
+    expect(syncDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+    expect(syncDescs[1]?.depthStencil?.depthCompare).toBe('always');
     pass.setRideTelemetry(sampleRide());
 
     // 3. Partial/non-finite targets.internalWidth/Height fall back to ctx.width/height.
@@ -261,8 +273,38 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     } as unknown as HifiFrameContext;
 
     pass.encode(baseCtx);
+    expect(pass.lastCoalesced).toBe(true);
     expect(setViewport).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
     expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1920, 1080);
+
+    // Writable depth host falls back standalone; read-only depth host coalesces cleanly (#2080).
+    let standaloneBeginCount = 0;
+    const standaloneEncoder = {
+      beginRenderPass: vi.fn(() => {
+        standaloneBeginCount++;
+        return {
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        };
+      }),
+    } as unknown as GPUCommandEncoder;
+    pass.encode({
+      ...baseCtx,
+      encoder: standaloneEncoder,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneBeginCount).toBe(1);
+
+    pass.encode({
+      ...baseCtx,
+      encoder: standaloneEncoder,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(standaloneBeginCount).toBe(1);
 
     // 4. Throwing rp.end() still clears #colorAttachment.view in nested finally.
     let capturedDesc: GPURenderPassDescriptor | undefined;
@@ -296,5 +338,14 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     expect(() => pass.destroy()).not.toThrow();
     expect(throwingBufDestroy).toHaveBeenCalledTimes(1);
     expect(pass.lastActive).toBe(false);
+  });
+
+  it('gates sector hashes, inner rim smoothstep, and far-depth flicker math in WGSL (#736)', () => {
+    const sectorGate = TRANSIT_RIDE_SHADER_WGSL.indexOf('if (sectorLocal < 0.34)');
+    const hashCall = TRANSIT_RIDE_SHADER_WGSL.indexOf('trHash1(sectorId)');
+    expect(sectorGate).toBeGreaterThan(-1);
+    expect(hashCall).toBeGreaterThan(sectorGate);
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (periphMask > 0.01 && r > 0.55)');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (sceneDepth < 0.015)');
   });
 });

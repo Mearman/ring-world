@@ -12,7 +12,12 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import cairnsBodyWgsl from './cairns.wgsl?raw';
 import {
@@ -42,6 +47,16 @@ export type SignalCairnsSkipReason =
   | 'none-in-range'
   | 'zero-viewport';
 
+const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 export class SignalCairnsPass implements RenderPass {
   readonly name = 'signal-cairns';
   readonly order = SIGNAL_CAIRNS_PASS_ORDER;
@@ -49,6 +64,7 @@ export class SignalCairnsPass implements RenderPass {
   #initToken = 0;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -95,17 +111,17 @@ export class SignalCairnsPass implements RenderPass {
 
   /** Enables or mutes signal cairn rendering cleanly with zero GPU work when disabled. */
   setActive(active: boolean): void {
-    this.#active = active;
+    this.#active = Boolean(active);
   }
 
   /** Disables beacon lantern shimmer under `prefers-reduced-motion`. */
   setReducedMotion(reduced: boolean): void {
-    this.#reducedMotion = reduced;
+    this.#reducedMotion = Boolean(reduced);
   }
 
   /** Replaces the active visible cairns/beacons list (`[]` fast-skips at zero cost). */
   setCairns(cairns: readonly SignalCairnRenderInput[]): void {
-    this.#cairns = cairns;
+    this.#cairns = Array.isArray(cairns) ? cairns : [];
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -153,12 +169,12 @@ export class SignalCairnsPass implements RenderPass {
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
     };
 
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
-
-    if (this.#initToken !== token) return;
+    const pipes = await createSharedColorPipelines(
+      device,
+      pipelineDesc,
+      () => this.#initToken !== token,
+    );
+    if (!pipes) return;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
@@ -168,7 +184,7 @@ export class SignalCairnsPass implements RenderPass {
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
       });
     } catch (err) {
-      paramsBuffer?.destroy();
+      safeDestroy(paramsBuffer);
       this.destroy();
       throw err;
     }
@@ -176,7 +192,8 @@ export class SignalCairnsPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipeline;
+    this.#pipeline = pipes.depthless;
+    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -208,10 +225,12 @@ export class SignalCairnsPass implements RenderPass {
     }
 
     const targets = (ctx as HifiFrameContext).targets;
+    const targetW = targets?.internalWidth;
+    const targetH = targets?.internalHeight;
     const rawW =
-      targets && Number.isFinite(targets.internalWidth) ? targets.internalWidth : ctx.width;
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
-      targets && Number.isFinite(targets.internalHeight) ? targets.internalHeight : ctx.height;
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
     const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
     const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     if (w <= 0 || h <= 0) {
@@ -241,7 +260,7 @@ export class SignalCairnsPass implements RenderPass {
       ctx.view.pitch,
       safeTimeS,
       light.sunDirLocal,
-      ring.star.colorRGB,
+      ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
       light.skyLight,
       this.#reducedMotion,
       this.#cairns,
@@ -277,14 +296,10 @@ export class SignalCairnsPass implements RenderPass {
     }
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      if (typeof shared.encoder.setViewport === 'function') {
-        shared.encoder.setViewport(0, 0, w, h, 0, 1);
-      }
-      if (typeof shared.encoder.setScissorRect === 'function') {
-        shared.encoder.setScissorRect(0, 0, w, h);
-      }
-      shared.encoder.setPipeline(pipeline);
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, packed.instanceCount);
       this.lastInstanceCount = packed.instanceCount;
@@ -302,8 +317,11 @@ export class SignalCairnsPass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instanceCount);
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastInstanceCount = packed.instanceCount;
     this.lastActive = true;
@@ -311,10 +329,11 @@ export class SignalCairnsPass implements RenderPass {
   }
 
   destroy(): void {
+    const paramsBuffer = this.#paramsBuffer;
     this.#initToken++;
-    this.#paramsBuffer?.destroy();
     this.#paramsBuffer = null;
     this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -325,6 +344,7 @@ export class SignalCairnsPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastActive = false;
     this.lastSkipReason = 'uninitialized';
+    safeDestroy(paramsBuffer);
   }
 }
 

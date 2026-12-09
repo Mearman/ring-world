@@ -4,6 +4,7 @@
 // Rule for this file: `render` allocates nothing and calls nothing that might. It runs on
 // the audio thread every 128 frames (docs/design/14).
 import { windCutoffHz, windGain } from '../wind-params.ts';
+import { getWindWasmRuntime, WIND_WASM_MAX_CHUNK } from './wasm/index.ts';
 
 /** How fast the sound follows a change of strength: time constant, seconds. */
 export const STRENGTH_SMOOTH_S = 0.4;
@@ -11,7 +12,7 @@ const Q = 0.9;
 const DENORMAL_FLOOR = 1e-20;
 
 function flushDenormal(x: number): number {
-  return x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR ? x : 0;
+  return Number.isFinite(x) && (x > DENORMAL_FLOOR || x < -DENORMAL_FLOOR) ? x : 0;
 }
 
 function clampStrength(x: number, fallback: number): number {
@@ -59,10 +60,11 @@ export class WindVoice {
 
   /** Gust multiplier at a time: two slow, unrelated cycles, deeper when the wind is strong. */
   gust(timeS: number, strength: number): number {
+    const t = Number.isFinite(timeS) ? timeS : 0;
+    const s = clampStrength(strength, 0);
     const w =
-      0.6 * Math.sin(2 * Math.PI * 0.13 * timeS) +
-      0.4 * Math.sin(2 * Math.PI * 0.071 * timeS + 1.3);
-    return 1 + (0.15 + 0.3 * strength) * w;
+      0.6 * Math.sin(2 * Math.PI * 0.13 * t) + 0.4 * Math.sin(2 * Math.PI * 0.071 * t + 1.3);
+    return 1 + (0.15 + 0.3 * s) * w;
   }
 
   /**
@@ -70,7 +72,7 @@ export class WindVoice {
    * toward, in [0, 1].
    */
   render(left: Float32Array, right: Float32Array | null, n: number, target: number): void {
-    if (!Number.isFinite(n) || n <= 0) return;
+    if (!left || !Number.isFinite(n) || n <= 0) return;
     const count = Math.min(Math.floor(n), left.length, right ? right.length : left.length);
     if (count <= 0) return;
     // Filter coefficients once per block, from the strength at the block's middle.
@@ -87,6 +89,54 @@ export class WindVoice {
     const gust = this.gust(this.frames / this.sampleRate, mid);
     const L = this.#l;
     const R = this.#r;
+    const rt = getWindWasmRuntime();
+    if (
+      rt !== null &&
+      Number.isFinite(a1) &&
+      Number.isFinite(a2) &&
+      Number.isFinite(a3) &&
+      Number.isFinite(gust)
+    ) {
+      rt.u32[0] = L.rng;
+      rt.u32[1] = R.rng;
+      rt.f64[0] = L.ic1;
+      rt.f64[1] = L.ic2;
+      rt.f64[2] = R.ic1;
+      rt.f64[3] = R.ic2;
+      rt.f64[4] = st;
+      const stereo = right ? 1 : 0;
+      if (count === 128) {
+        rt.exports.renderWind(128, stereo, safeTarget, k, a1, a2, a3, gust);
+        left.set(rt.outL128);
+        if (right) right.set(rt.outR128);
+      } else if (count <= WIND_WASM_MAX_CHUNK) {
+        rt.exports.renderWind(count, stereo, safeTarget, k, a1, a2, a3, gust);
+        for (let i = 0; i < count; i++) {
+          left[i] = rt.outL[i] as number;
+          if (right) right[i] = rt.outR[i] as number;
+        }
+      } else {
+        let offset = 0;
+        while (offset < count) {
+          const chunk = Math.min(WIND_WASM_MAX_CHUNK, count - offset);
+          rt.exports.renderWind(chunk, stereo, safeTarget, k, a1, a2, a3, gust);
+          for (let i = 0; i < chunk; i++) {
+            left[offset + i] = rt.outL[i] as number;
+            if (right) right[offset + i] = rt.outR[i] as number;
+          }
+          offset += chunk;
+        }
+      }
+      L.rng = (rt.u32[0] ?? L.rng) >>> 0;
+      R.rng = (rt.u32[1] ?? R.rng) >>> 0;
+      L.ic1 = rt.f64[0] ?? 0;
+      L.ic2 = rt.f64[1] ?? 0;
+      R.ic1 = rt.f64[2] ?? 0;
+      R.ic2 = rt.f64[3] ?? 0;
+      this.strength = rt.f64[4] ?? st;
+      this.frames += count;
+      return;
+    }
     for (let i = 0; i < count; i++) {
       st += (safeTarget - st) * k;
       const amp = windGain(st) * gust;
@@ -97,7 +147,7 @@ export class WindVoice {
       let v2 = L.ic2 + a2 * L.ic1 + a3 * v3;
       L.ic1 = 2 * v1 - L.ic1;
       L.ic2 = 2 * v2 - L.ic2;
-      left[i] = v2 * amp;
+      left[i] = flushDenormal(v2 * amp);
       if (right) {
         v0 = R.noise();
         v3 = v0 - R.ic2;
@@ -105,7 +155,7 @@ export class WindVoice {
         v2 = R.ic2 + a2 * R.ic1 + a3 * v3;
         R.ic1 = 2 * v1 - R.ic1;
         R.ic2 = 2 * v2 - R.ic2;
-        right[i] = v2 * amp;
+        right[i] = flushDenormal(v2 * amp);
       }
     }
     L.ic1 = flushDenormal(L.ic1);

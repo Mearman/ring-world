@@ -1,5 +1,6 @@
 import {
   type Feature,
+  type Ground,
   INPUT_BUTTONS,
   type RingPos,
   type RingSpec,
@@ -23,6 +24,7 @@ import { startPath } from '../core/path.ts';
 import { stepWorld, TICK_S } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
+import type { World } from '../core/types.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { craftAirThicknessM, ringOmegaRadS, rotatingFrameAccel } from '../craft/physics.ts';
 import { setCraftTier } from '../craft/state.ts';
@@ -45,8 +47,14 @@ import {
   setThermalsGround,
   setThermalsReducedMotion,
 } from './state.ts';
+import { system as thermalsSystem } from './system.ts';
 import { DEFAULT_THERMAL_TUNING } from './tuning.ts';
-import { type GliderControls, RING_THERMALS_FLAG, type ThermalColumn } from './types.ts';
+import {
+  type GliderControls,
+  RING_THERMALS_FLAG,
+  type ThermalColumn,
+  type ThermalSample,
+} from './types.ts';
 
 /** Finds sample times in [0, dayLength) for dawn, noon, dusk, and midnight using `@arcward/light`. */
 function findLightPhases(
@@ -1100,5 +1108,334 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
     expect(Number.isFinite(glider.pos.u)).toBe(true);
     expect(Number.isFinite(glider.pos.h)).toBe(true);
     expect(Number.isFinite(glider.effectiveG)).toBe(true);
+  });
+
+  it('guards extreme ts0 cascade collection, nullish inputs, overflow column radii, and throwing ground/water/feature providers', () => {
+    const smallPreset = presets.small;
+    if (!smallPreset) throw new Error('missing small preset');
+    const ring = ringSpecFromName('thermals-hardening-seed', smallPreset).spec;
+
+    // 1. Extreme ts0 (1e307) in collectThermalColumns wraps cleanly without NaN centerCell.
+    const cols: ThermalColumn[] = [];
+    collectThermalColumns(
+      ring,
+      null,
+      { ts0: 1e307, s: 12, u: ring.widthM * 0.5 - 500, h: 100 },
+      30_000,
+      cols,
+      DEFAULT_THERMAL_TUNING,
+      [null as unknown as Feature],
+    );
+    expect(cols.every((c) => Number.isFinite(c.pos.ts0) && Number.isFinite(c.pos.s))).toBe(true);
+
+    // 2. Huge queryRadiusM bounds cascade scan cleanly without hanging.
+    const bounded = collectThermalColumns(
+      ring,
+      null,
+      { ts0: 0, s: 0, u: ring.widthM * 0.5 - 500, h: 100 },
+      1e12,
+      [],
+      DEFAULT_THERMAL_TUNING,
+      null,
+    );
+    expect(Array.isArray(bounded)).toBe(true);
+
+    // 3. Nullish spec/light/out/columns holes & huge radiusM stay strictly finite in evaluateThermalField.
+    const noLightRing = { ...ring, light: null as unknown as RingSpec['light'] };
+    const sample = evaluateThermalField(noLightRing, { ts0: 0, s: 0, u: 0, h: 100 }, 100, 1000, [
+      null as unknown as ThermalColumn,
+      {
+        id: 'huge-r',
+        kind: 'spire',
+        pos: { ts0: 0, s: 0, u: 0, h: 0 },
+        radiusM: 1e200,
+        heightM: 1000,
+        peakLiftMps: 5,
+        conditionScale: 1,
+      },
+    ]);
+    expect(Number.isFinite(sample.liftMps)).toBe(true);
+    expect(sample.spireLiftMps).toBeGreaterThan(0);
+    expect(
+      evaluateThermalField(
+        null as unknown as RingSpec,
+        null as unknown as RingPos,
+        0,
+        0,
+        null as unknown as ThermalColumn[],
+      ).liftMps,
+    ).toBe(0);
+
+    // 4. Nullish state/pos/controls & throwing ground/water in glide & state/system stay isolated.
+    const g0 = createGliderState(null as unknown as RingPos, ring.circumferenceM);
+    g0.active = true;
+    const throwingGround: Ground = {
+      heightAt: () => {
+        throw new Error('height boom');
+      },
+      sweepCapsule: () => {
+        throw new Error('sweep boom');
+      },
+    };
+    const throwingWater: Water = {
+      waterAt: () => {
+        throw new Error('water boom');
+      },
+    };
+    expect(() =>
+      stepThermalGlide(
+        g0,
+        ring,
+        throwingGround,
+        throwingWater,
+        null as unknown as ThermalSample,
+        null as unknown as Parameters<typeof stepThermalGlide>[5],
+        TICK_S,
+      ),
+    ).not.toThrow();
+    expect(Number.isFinite(g0.pos.h)).toBe(true);
+    expect(Number.isFinite(g0.altAglM)).toBe(true);
+
+    expect(getThermalState(null as unknown as World)).toBeNull();
+    expect(getGliderState(null as unknown as World)).toBeNull();
+    expect(() => setThermalsGround(null as unknown as World, null)).not.toThrow();
+    expect(() => setThermalsReducedMotion(null as unknown as World, true)).not.toThrow();
+    expect(() => setThermalsFeatureSource(null as unknown as World, null)).not.toThrow();
+    expect(() => thermalsSystem.tick(null as unknown as World, TICK_S)).not.toThrow();
+
+    const w = createWorld([RING_THERMALS_FLAG, 'no-sim-water']);
+    setRing(w, ring, { ts0: 1, s: 0, u: 0, h: 100 }, [0, 0]);
+    setThermalsGround(w, throwingGround);
+    setThermalsFeatureSource(w, () => {
+      throw new Error('feature boom');
+    });
+    expect(() => thermalsSystem.tick(w, TICK_S)).not.toThrow();
+    expect(getThermalState(w)).not.toBeNull();
+  });
+
+  it('wraps collectThermalColumns rim cascades at ts0=1e308, guards partial light/tuning/ground holes, and passes 64-trial fuzz', () => {
+    function makePrng(seed: number): () => number {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+      };
+    }
+
+    // 1. collectThermalColumns must preserve rim cascades even at pos.ts0 = 1e308.
+    const oceanSpec: RingSpec = {
+      ...ringSpecFromName('amber-reach', presets.small).spec,
+      oceanFraction: 0.9,
+    };
+    const rimU = oceanSpec.widthM * 0.49;
+    const hugeTs0 = 1e308;
+    const tilesPerRing = oceanSpec.circumferenceM / TILE_BASE_M;
+    const wrappedTs0 = ((hugeTs0 % tilesPerRing) + tilesPerRing) % tilesPerRing;
+    const colsHuge = collectThermalColumns(
+      oceanSpec,
+      null,
+      { ts0: hugeTs0, s: 12, u: rimU, h: 120 },
+      12_000,
+    );
+    const colsWrap = collectThermalColumns(
+      oceanSpec,
+      null,
+      { ts0: wrappedTs0, s: 12, u: rimU, h: 120 },
+      12_000,
+    );
+    expect(colsHuge.length).toBeGreaterThan(0);
+    expect(colsHuge.length).toBe(colsWrap.length);
+    for (const c of colsHuge) {
+      expect(Number.isFinite(c.pos.ts0)).toBe(true);
+      expect(Number.isFinite(c.peakLiftMps)).toBe(true);
+    }
+
+    // 2. Partial spec.light, null feature holes, NaN tuning, and undefined sweepCapsule return do not throw/NaN.
+    const brokenSpec: RingSpec = {
+      ...oceanSpec,
+      light: { kind: 'artificial' } as unknown as RingSpec['light'],
+    };
+    const nanTuning = {
+      ...DEFAULT_THERMAL_TUNING,
+      spireRadiusScale: Number.NaN,
+      gliderCruiseSpeedMps: Number.NaN,
+      gliderNominalLD: 0,
+      minTotalLiftMps: Number.NaN,
+      maxTotalLiftMps: Number.NaN,
+      gliderMaxComfortRollRad: Number.NaN,
+    };
+    const outSample = createThermalSample();
+    evaluateThermalField(
+      brokenSpec,
+      { ts0: 5, s: 10, u: 0, h: 100 },
+      50,
+      1000,
+      [undefined as unknown as ThermalColumn],
+      0,
+      outSample,
+      nanTuning,
+    );
+    expect(Number.isFinite(outSample.liftMps)).toBe(true);
+    expect(Number.isFinite(outSample.airDensity)).toBe(true);
+
+    const flatBase = createFlatGround(oceanSpec.circumferenceM, 0);
+    const undefGround: typeof flatBase = {
+      ...flatBase,
+      sweepCapsule: (() => undefined) as unknown as typeof flatBase.sweepCapsule,
+    };
+    const gState = createGliderState({ ts0: 10, s: 0, u: 0, h: 300 }, oceanSpec.circumferenceM);
+    gState.active = true;
+    gState.velS = 18;
+    stepThermalGlide(
+      gState,
+      brokenSpec,
+      undefGround,
+      null,
+      outSample,
+      { forward: 0.4, strafe: -0.2, flare: false, dive: false, yaw: 0, pitch: 0 },
+      TICK_S,
+      nanTuning,
+    );
+    expect(Number.isFinite(gState.pos.s)).toBe(true);
+    expect(Number.isFinite(gState.rollRad)).toBe(true);
+    expect(Number.isFinite(gState.effectiveG)).toBe(true);
+
+    // 3. Matching wrapped view.prev (extreme ts0) vs view.pos must not false-abort active glider.
+    const w = createWorld([RING_THERMALS_FLAG, 'no-sim-water']);
+    const flat = createFlatGround(oceanSpec.circumferenceM, 0);
+    setRing(w, oceanSpec, { ts0: 10, s: 0, u: 0, h: 80 + EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, flat);
+    setThermalsGround(w, flat);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+    stepWorld(w, systems, input({ jumpPresses: 0 }), consumed, TICK_S);
+    stepWorld(w, systems, input({ buttons: INPUT_BUTTONS.jump, jumpPresses: 1 }), consumed, TICK_S);
+    expect(getGliderState(w)?.active).toBe(true);
+    // Simulate wrapped equality even if prev.ts0 had an unwrapped huge integer alias.
+    w.view.prev.ts0 = w.view.pos.ts0 + tilesPerRing;
+    stepWorld(w, systems, input({ jumpPresses: 0 }), consumed, TICK_S);
+    expect(getGliderState(w)?.active).toBe(true);
+
+    // 4. 64-trial deterministic fuzz of field & glider across extreme positions, dtS, and null/partial tuning.
+    const nextRand = makePrng(0x7e401234);
+    for (let trial = 0; trial < 64; trial++) {
+      const fPos: RingPos = {
+        ts0: trial % 7 === 0 ? 1e308 : trial % 9 === 0 ? Number.NaN : nextRand() * 1000,
+        s: nextRand() * 64,
+        u: (nextRand() - 0.5) * oceanSpec.widthM * 1.4,
+        h: trial % 5 === 0 ? Number.POSITIVE_INFINITY : nextRand() * 4000,
+      };
+      const cols = collectThermalColumns(oceanSpec, null, fPos, 4_000, []);
+      evaluateThermalField(
+        trial % 3 === 0 ? brokenSpec : oceanSpec,
+        fPos,
+        nextRand() * 400,
+        nextRand() * 86_400,
+        cols,
+        nextRand() * 30 - 10,
+        outSample,
+        trial % 4 === 0 ? nanTuning : DEFAULT_THERMAL_TUNING,
+      );
+      expect(Number.isFinite(outSample.liftMps)).toBe(true);
+      expect(Number.isFinite(outSample.effectiveG)).toBe(true);
+      expect(Number.isFinite(outSample.surgeS)).toBe(true);
+      expect(Number.isFinite(outSample.surgeU)).toBe(true);
+
+      gState.active = true;
+      gState.velS = 22;
+      gState.pos.ts0 = trial % 11 === 0 ? 1e308 : gState.pos.ts0;
+      stepThermalGlide(
+        gState,
+        oceanSpec,
+        flat,
+        null,
+        outSample,
+        {
+          forward: nextRand() * 2 - 1,
+          strafe: nextRand() * 2 - 1,
+          flare: trial % 13 === 0,
+          dive: trial % 17 === 0,
+          yaw: nextRand() * 6.28,
+          pitch: nextRand() - 0.5,
+        },
+        trial % 10 === 0 ? 1e308 : trial % 6 === 0 ? Number.NaN : 1 / 60,
+      );
+      expect(Number.isFinite(gState.pos.ts0)).toBe(true);
+      expect(Number.isFinite(gState.pos.s)).toBe(true);
+      expect(Number.isFinite(gState.pos.u)).toBe(true);
+      expect(Number.isFinite(gState.pos.h)).toBe(true);
+    }
+
+    // 5. Partial NaN tuning across terminator ceiling & spire/waterfall/cascade preserves finite results.
+    const nanFields = {
+      ...DEFAULT_THERMAL_TUNING,
+      terminatorCeilingScaleH: Number.NaN,
+      terminatorMinCeilingM: Number.NaN,
+      terminatorMaxCeilingM: Number.NaN,
+      terminatorMaxSurgeMps: Number.NaN,
+      spireMinScore: Number.NaN,
+      spireMinRadiusM: Number.NaN,
+      spireMaxRadiusM: Number.NaN,
+      spireMinHeightM: Number.NaN,
+      spireMaxHeightM: Number.NaN,
+      spireMinLiftMps: Number.NaN,
+      spireMaxLiftMps: Number.NaN,
+      waterfallRadiusScale: Number.NaN,
+      waterfallMinRadiusM: Number.NaN,
+      waterfallMaxRadiusM: Number.NaN,
+      waterfallHeightM: Number.NaN,
+      waterfallPeakLiftMps: Number.NaN,
+      rimCascadeMaxHeightM: Number.NaN,
+      rimCascadePeakLiftMps: Number.NaN,
+    };
+    const dawnTimeS = timeForDayFraction(oceanSpec, 0, 0.25);
+    const nanFeatures: Feature[] = [
+      {
+        id: 1,
+        kind: 'peak',
+        pos: { ts0: 2, s: 10, u: 0, h: 100 },
+        score: 0.95,
+        sizeM: 200,
+        nameSeed: 1,
+      },
+      {
+        id: 2,
+        kind: 'waterfall',
+        pos: { ts0: 2, s: 20, u: 50, h: 120 },
+        score: 0.9,
+        sizeM: 120,
+        nameSeed: 2,
+      },
+    ];
+    const nanCols = collectThermalColumns(
+      oceanSpec,
+      null,
+      { ts0: 2, s: 10, u: oceanSpec.widthM * 0.5 - 200, h: 150 },
+      8_000,
+      [],
+      nanFields,
+      nanFeatures,
+    );
+    expect(nanCols.length).toBeGreaterThanOrEqual(2);
+    for (const c of nanCols) {
+      expect(Number.isFinite(c.radiusM) && c.radiusM > 0).toBe(true);
+      expect(Number.isFinite(c.heightM) && c.heightM > 0).toBe(true);
+      expect(Number.isFinite(c.peakLiftMps) && c.peakLiftMps > 0).toBe(true);
+    }
+    const nanEval = evaluateThermalField(
+      oceanSpec,
+      { ts0: 2, s: 10, u: 0, h: 150 },
+      50,
+      dawnTimeS,
+      nanCols,
+      0,
+      createThermalSample(),
+      nanFields,
+    );
+    expect(nanEval.terminatorLiftMps).toBeGreaterThan(0);
+    expect(Number.isFinite(nanEval.liftMps)).toBe(true);
+    expect(Number.isFinite(nanEval.intensity)).toBe(true);
   });
 });

@@ -15,6 +15,7 @@ import {
 } from '../index.ts';
 import { FOUNDATION_SHELL_MARGIN_M, foundationHeightAt } from '../volume/foundation.ts';
 import { parseStationId, ringPosAbsS, ringPosFromAbs, transitSegmentState } from './lattice.ts';
+import { setForceTransitTsFallback } from './wasm/runtime.ts';
 
 function ctxFor(
   seedName: string,
@@ -463,5 +464,65 @@ describe('@arcward/worldgen transit topology', () => {
     expect(Number.isFinite(degenPos.s)).toBe(true);
     expect(stationsNear(degenCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 1000)).toEqual([]);
     expect(findTransitRoute(degenCtx, 'st:0:0', 'st:1:0')).toBeNull();
+  });
+
+  it('guards nullish ctx, NaN builderPeriodS, non-bigint seed, and extreme-circumference A* overflow', () => {
+    const ctx = ctxFor('guard-nullish-transit', 'tuned');
+    const nullCtx = null as unknown as typeof ctx;
+
+    expect(() => getTransitLayout(nullCtx)).toThrow(RangeError);
+    expect(ringPosFromAbs(nullCtx, 10, 20, 30)).toEqual({ ts0: 0, s: 0, u: 20, h: 30 });
+    expect(stationById(nullCtx, 'st:0:0')).toBeNull();
+    expect(stationsNear(nullCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 10_000)).toEqual([]);
+    expect(findTransitRoute(nullCtx, 'st:0:0', 'st:1:0')).toBeNull();
+
+    // NaN builderPeriodS and non-bigint seed produce valid finite lattice layouts.
+    const nanPeriodCtx = {
+      ...ctx,
+      builderPeriodS: Number.NaN,
+      spec: {
+        ...ctx.spec,
+        seed: 123 as unknown as bigint,
+        gen: null as unknown as string,
+      },
+    };
+    const nanLayout = getTransitLayout(nanPeriodCtx);
+    expect(Number.isInteger(nanLayout.cellsS) && nanLayout.cellsS >= 8).toBe(true);
+    expect(Number.isFinite(nanLayout.cellSpanS) && nanLayout.cellSpanS > 0).toBe(true);
+
+    // Extreme-circumference (1e155 / 1e299) falls back cleanly to TS safeHypot without WASM Infinity overflow.
+    for (const extremeScale of [1e155, 1e299] as const) {
+      const extremeCtx = {
+        ...ctx,
+        halfWidthM: extremeScale * 0.01,
+        spec: {
+          ...ctx.spec,
+          circumferenceM: extremeScale,
+          radiusM: extremeScale / (2 * Math.PI),
+          widthM: extremeScale * 0.02,
+        },
+      };
+      const layout = getTransitLayout(extremeCtx);
+      const fromId = `st:0:${layout.cellU[0]}`;
+      const toId = `st:${Math.min(3, layout.cellsS - 1)}:${layout.cellU[layout.rowCount - 1]}`;
+
+      try {
+        setForceTransitTsFallback(false);
+        const wasmRoute = findTransitRoute(extremeCtx, fromId, toId);
+        setForceTransitTsFallback(true);
+        const tsRoute = findTransitRoute(extremeCtx, fromId, toId);
+
+        expect(wasmRoute).not.toBeNull();
+        expect(tsRoute).not.toBeNull();
+        if (wasmRoute && tsRoute) {
+          expect(Number.isFinite(wasmRoute.distanceM)).toBe(true);
+          expect(wasmRoute.distanceM).toBe(tsRoute.distanceM);
+          expect(wasmRoute.hops.length).toBe(tsRoute.hops.length);
+          expect(wasmRoute.stationIds).toEqual(tsRoute.stationIds);
+        }
+      } finally {
+        setForceTransitTsFallback(false);
+      }
+    }
   });
 });

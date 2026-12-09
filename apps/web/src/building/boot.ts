@@ -61,18 +61,47 @@ function isReducedMotionPreferred(win: Window | undefined): boolean {
 
 /** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs, dialogs, and `.aw-clean`. */
 export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyB') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null
-  ) {
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
     return true;
   }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
   return false;
+}
+
+function isValidBuildingPartKind(kind: unknown): kind is BuildingPartKind {
+  return typeof kind === 'string' && Object.hasOwn(BUILDING_PART_KIND_ID, kind);
+}
+
+function safeObsEvent(name: string, payload: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Telemetry isolation: never disrupt building bridge state.
+  }
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -118,10 +147,14 @@ function hashPartSeed(seq: number, kindId: number, ts0: number, u: number): numb
 }
 
 function emitEvent(doc: Pick<Document, 'dispatchEvent'>, type: string, detail: unknown): void {
-  if (typeof CustomEvent === 'function') {
-    doc.dispatchEvent(new CustomEvent(type, { detail }));
-  } else {
-    doc.dispatchEvent({ type, detail } as unknown as Event);
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(type, { detail }));
+    } else {
+      doc.dispatchEvent({ type, detail } as unknown as Event);
+    }
+  } catch {
+    // Ignore host DOM listener exceptions cleanly.
   }
 }
 
@@ -317,10 +350,19 @@ export function attachBuildingBridge(
   }
 
   function readLivePosAndYaw(): { pos: RingPos | undefined; yawRad: number } {
-    const view = app.readCurrentView?.() ?? app.readLiveView?.();
+    let view:
+      | ReturnType<NonNullable<typeof app.readCurrentView>>
+      | ReturnType<NonNullable<typeof app.readLiveView>>
+      | null
+      | undefined;
+    try {
+      view = app.readCurrentView?.() ?? app.readLiveView?.();
+    } catch {
+      view = null;
+    }
     const rawYaw = view?.look?.[0];
     return {
-      pos: view?.pos,
+      pos: isFinitePos(view?.pos) ? view.pos : undefined,
       yawRad: typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0,
     };
   }
@@ -329,7 +371,7 @@ export function attachBuildingBridge(
     const C = currentSpec?.circumferenceM ?? 1;
     shelter = computeEnclosedShelter(parts, C);
     if (shelter.sheltered && !wasSheltered) {
-      obs.event('building.shelter.enclosed', {
+      safeObsEvent('building.shelter.enclosed', {
         walls: shelter.wallCount,
         roofs: shelter.roofCount,
       });
@@ -338,13 +380,21 @@ export function attachBuildingBridge(
     packNow();
 
     const { pos } = readLivePosAndYaw();
-    audioBridge.sync(parts, shelter, currentSpec, pos);
+    try {
+      audioBridge.sync(parts, shelter, currentSpec, pos);
+    } catch {
+      // Ignore isolated audio sync errors.
+    }
 
     const hud = buildHudDetail();
     lastHud = hud;
     if (emitRender) {
       const renderSnapshot = currentSpec ? buildState() : null;
-      opts.onRenderSync?.(renderSnapshot);
+      try {
+        opts.onRenderSync?.(renderSnapshot);
+      } catch {
+        // Ignore isolated render listener errors.
+      }
       renderSender?.send(renderSnapshot, isReducedMotionPreferred(win));
       if (doc && renderSnapshot) {
         emitEvent(doc, BUILDING_RENDER_EVENT, renderSnapshot);
@@ -358,8 +408,13 @@ export function attachBuildingBridge(
   function loadForRing(spec: RingSpec | undefined): void {
     currentSpec = spec;
     statusMessage = '';
-    audioBridge.onRingSwap(spec);
-    if (!spec) {
+    try {
+      audioBridge.onRingSwap(spec);
+    } catch {
+      // Ignore isolated audio ring-swap errors.
+    }
+    if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+      currentSpec = undefined;
       currentKey = '';
       parts = [];
       nextPartId = 1;
@@ -368,8 +423,13 @@ export function attachBuildingBridge(
       return;
     }
     currentKey = ringKey(spec);
-    const saved = store.load(currentKey);
-    parts = [...saved.parts];
+    let savedParts: readonly BuildingPartRecord[] = [];
+    try {
+      savedParts = store.load(currentKey).parts;
+    } catch {
+      savedParts = [];
+    }
+    parts = [...savedParts];
     let maxId = 0;
     for (const p of parts) {
       if (p.id > maxId && p.id < Number.MAX_SAFE_INTEGER) maxId = p.id;
@@ -392,7 +452,15 @@ export function attachBuildingBridge(
   }
 
   function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
-    if (stopped || !currentSpec || parts.length >= BUILDING_MAX_PARTS || !isFinitePos(rawPos)) {
+    if (
+      stopped ||
+      !currentSpec ||
+      !isValidBuildingPartKind(kind) ||
+      parts.length >= BUILDING_MAX_PARTS ||
+      !isFinitePos(rawPos) ||
+      !Number.isFinite(currentSpec.circumferenceM) ||
+      currentSpec.circumferenceM <= 0
+    ) {
       return false;
     }
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
@@ -415,11 +483,19 @@ export function attachBuildingBridge(
     };
     parts.push(rec);
     statusMessage = `Placed ${kind}`;
-    store.save({ version: 1, ringKey: currentKey, parts });
-    obs.event('building.part.placed', { kind, count: parts.length });
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+    safeObsEvent('building.part.placed', { kind, count: parts.length });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
-    audioBridge.onPlace(kind, snapped, shelter, currentSpec, pos, yawRad);
+    try {
+      audioBridge.onPlace(kind, snapped, shelter, currentSpec, pos, yawRad);
+    } catch {
+      // Ignore isolated audio placement cue errors.
+    }
     return true;
   }
 
@@ -455,11 +531,19 @@ export function attachBuildingBridge(
     const [removed] = parts.splice(bestIdx, 1);
     if (!removed) return false;
     statusMessage = `Removed ${removed.kind}`;
-    store.save({ version: 1, ringKey: currentKey, parts });
-    obs.event('building.part.removed', { kind: removed.kind, count: parts.length });
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+    safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length });
     recomputeAndPublish(true);
     const { pos, yawRad } = readLivePosAndYaw();
-    audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
+    try {
+      audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
+    } catch {
+      // Ignore isolated audio removal cue errors.
+    }
     return true;
   }
 
@@ -479,25 +563,49 @@ export function attachBuildingBridge(
     const detail = (ev as CustomEvent<BuildingActionDetail>).detail;
     if (!detail || typeof detail !== 'object') return;
     if (detail.action === 'select-part') {
+      if (!isValidBuildingPartKind(detail.partKind)) return;
       selectedPart = detail.partKind;
       statusMessage = '';
       recomputeAndPublish(false);
     } else if (detail.action === 'place-part') {
+      if (!isValidBuildingPartKind(detail.partKind)) return;
       audioBridge.unlock();
       selectedPart = detail.partKind;
       yawDeg = normalizeBuildingYawDeg(detail.yawDeg);
-      snapEnabled = detail.snapEnabled;
-      const view = app.readCurrentView?.() ?? app.readLiveView?.();
+      if (typeof detail.snapEnabled === 'boolean') {
+        snapEnabled = detail.snapEnabled;
+      }
+      let view:
+        | ReturnType<NonNullable<typeof app.readCurrentView>>
+        | ReturnType<NonNullable<typeof app.readLiveView>>
+        | null
+        | undefined;
+      try {
+        view = app.readCurrentView?.() ?? app.readLiveView?.();
+      } catch {
+        view = null;
+      }
       if (view) placePartAt(selectedPart, view.pos, yawDeg);
     } else if (detail.action === 'rotate-step') {
+      if (typeof detail.deltaDeg !== 'number' || !Number.isFinite(detail.deltaDeg)) return;
       yawDeg = normalizeBuildingYawDeg(yawDeg + detail.deltaDeg);
       recomputeAndPublish(false);
     } else if (detail.action === 'toggle-snap') {
+      if (typeof detail.snapEnabled !== 'boolean') return;
       snapEnabled = detail.snapEnabled;
       recomputeAndPublish(false);
     } else if (detail.action === 'remove-nearest') {
       audioBridge.unlock();
-      const view = app.readCurrentView?.() ?? app.readLiveView?.();
+      let view:
+        | ReturnType<NonNullable<typeof app.readCurrentView>>
+        | ReturnType<NonNullable<typeof app.readLiveView>>
+        | null
+        | undefined;
+      try {
+        view = app.readCurrentView?.() ?? app.readLiveView?.();
+      } catch {
+        view = null;
+      }
       if (view) removeNearest(view.pos);
     }
   };
@@ -513,7 +621,7 @@ export function attachBuildingBridge(
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
+    if (stopped || !next) return;
     loadForRing(next.spec);
   });
 
@@ -531,13 +639,22 @@ export function attachBuildingBridge(
       if (stopped) return;
       stopped = true;
       offRing?.();
-      audioBridge.stop();
-      opts.onRenderSync?.(null);
+      try {
+        audioBridge.stop();
+      } catch {
+        // Ignore isolated audio teardown errors.
+      }
+      try {
+        opts.onRenderSync?.(null);
+      } catch {
+        // Ignore isolated render listener errors.
+      }
       renderSender?.clear(currentKey || undefined);
       renderSender?.close();
       doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
       win?.removeEventListener('keydown', onKeyDown as EventListener);
+      lastHud = null;
       if (doc) {
         emitEvent(doc, BUILDING_HUD_EVENT, {
           active: false,

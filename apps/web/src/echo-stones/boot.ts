@@ -37,6 +37,7 @@ import {
   type UiEchoStoneItem,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   createEchoStoneStore,
@@ -98,18 +99,37 @@ function monotonicNowMs(): number {
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
-  ) {
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
   }
   return false;
 }
+
+const ECHO_STONE_BASE_VOLUME = 0.85;
 
 const REJECT_MESSAGES: Readonly<Record<EchoStoneRejectReason, string>> = {
   disabled: 'Echo-Stones are not enabled on this ring.',
@@ -183,9 +203,26 @@ export function attachEchoStones(
   const store = opts.store ?? createEchoStoneStore(opts);
   const ownsPlayer = opts.player === undefined;
   const player = opts.player ?? createEchoStonePlayer();
-  const mono = Boolean(opts.mono);
+  const forcedMono = Boolean(opts.mono);
 
   let stopped = false;
+  const a11ySub = subscribeAudioA11yPreferences(
+    (prefs) => {
+      if (stopped) return;
+      mono = forcedMono || prefs.monoAudio;
+      player.setVolume(ECHO_STONE_BASE_VOLUME * prefs.effectsGain);
+      player.updateSpatial({ mono });
+    },
+    { doc: doc ?? null },
+  );
+  const initialA11y = a11ySub.get();
+  let mono = forcedMono || initialA11y.monoAudio;
+  if (initialA11y.effectsGain !== 1) {
+    player.setVolume(ECHO_STONE_BASE_VOLUME * initialA11y.effectsGain);
+  }
+  if (mono) {
+    player.updateSpatial({ mono: true });
+  }
   let loadGen = 0;
   let openComposerNonce = 0;
   let statusNonce = 0;
@@ -540,7 +577,7 @@ export function attachEchoStones(
 
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
-    void store.flush();
+    void store.flush().catch(() => {});
     if (isFinitePos(next.spawn)) {
       spawnAnchor = { ...next.spawn };
       lastViewPos = { ...next.spawn };
@@ -728,6 +765,7 @@ export function attachEchoStones(
       stopped = true;
       loadGen++;
       clearPlaybackTimer();
+      a11ySub.stop();
       playingStoneId = null;
       offView?.();
       offRingChange?.();
@@ -749,9 +787,18 @@ export function attachEchoStones(
         player.dispose();
       }
       if (ownsStore) {
-        void store.flush().finally(() => store.dispose());
+        void store
+          .flush()
+          .catch(() => {})
+          .finally(() => {
+            try {
+              store.dispose();
+            } catch {
+              // Isolate dispose errors during teardown.
+            }
+          });
       } else {
-        void store.flush();
+        void store.flush().catch(() => {});
       }
     },
   };

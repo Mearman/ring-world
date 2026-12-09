@@ -11,7 +11,7 @@ import {
 import { createWeatherSample } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachSynopticWeatherHud, buildSynopticWeatherDetail } from './hud.ts';
+import { attachSynopticWeatherHud, buildSynopticWeatherDetail, hasWeatherFlag } from './hud.ts';
 
 function makeStubEnv(opts: { clean?: boolean; reducedMotion?: boolean } = {}) {
   let clean = opts.clean ?? false;
@@ -293,5 +293,82 @@ describe('weather/hud synoptic barometer bridge (#1660, #1827)', () => {
     ctrl.stop();
     // Real budget <= 0.50 ms/poll; Rule-9 10x CI limit = 5.0 ms.
     expect(perPollMs).toBeLessThan(5.0);
+  });
+
+  it('guards stub docs lacking querySelector, throwing matchMedia, non-finite intervalMs, and isolated stop()', () => {
+    const { app } = makeFakeApp('amber-reach');
+    const dispatched: Array<{ type: string; detail: unknown }> = [];
+    // Minimal stub document without querySelector must NOT evaluate as Clean View!
+    const stubDocNoQs = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent(ev: { type: string; detail?: unknown }) {
+        dispatched.push({ type: ev.type, detail: ev.detail });
+        return true;
+      },
+    } as unknown as Document;
+    const throwingWin = {
+      matchMedia() {
+        throw new Error('matchMedia unavailable');
+      },
+    } as unknown as Window;
+    const origOffRing = app.onRingChange;
+    (app as { onRingChange?: unknown }).onRingChange = (fn: (next: AppRingUpdate) => void) => {
+      origOffRing?.(fn);
+      return () => {
+        throw new Error('offRing boom');
+      };
+    };
+
+    const ctrl = attachSynopticWeatherHud(app, {
+      doc: stubDocNoQs,
+      win: throwingWin,
+      intervalMs: Number.POSITIVE_INFINITY,
+    });
+    expect(ctrl.visible).toBe(true);
+    expect(ctrl.reducedMotion).toBe(false);
+    expect(ctrl.getLatest()?.visible).toBe(true);
+
+    // Throwing offRing must not block deactivation event dispatch in stop().
+    expect(() => ctrl.stop()).not.toThrow();
+    const last = dispatched.at(-1)?.detail as WeatherHudDetail | undefined;
+    expect(last?.active).toBe(false);
+  });
+
+  it('suppresses the duplicate bottom-left ui-weather-hud panel when ?flags=weather is also active (#2835)', () => {
+    const env = makeStubEnv();
+    const { app } = makeFakeApp('amber-reach');
+    (app as { flags: readonly string[] }).flags = ['weather', 'weather-precip'];
+    expect(hasWeatherFlag(app)).toBe(true);
+
+    const ctrl = attachSynopticWeatherHud(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      intervalMs: 0,
+    });
+    expect(ctrl.visible).toBe(false);
+    const first = env.dispatched.find((e) => e.type === WEATHER_PRECIP_HUD_EVENT)
+      ?.detail as WeatherHudDetail;
+    expect(first.active).toBe(false);
+    expect(first.visible).toBe(false);
+
+    // Late UI shell mount READY replay must keep the duplicate panel hidden.
+    env.doc.dispatchEvent({ type: WEATHER_PRECIP_HUD_READY_EVENT });
+    const replayed = env.dispatched.at(-1)?.detail as WeatherHudDetail;
+    expect(replayed.active).toBe(false);
+    expect(replayed.visible).toBe(false);
+    ctrl.stop();
+
+    // Explicit opt-out restores standalone visibility.
+    const standalone = attachSynopticWeatherHud(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      intervalMs: 0,
+      dedupeWithWeatherFlag: false,
+    });
+    expect(standalone.visible).toBe(true);
+    const standaloneDetail = env.dispatched.at(-1)?.detail as WeatherHudDetail | undefined;
+    expect(standaloneDetail?.active).toBe(true);
+    standalone.stop();
   });
 });

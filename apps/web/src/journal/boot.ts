@@ -35,6 +35,7 @@ import {
 } from '@arcward/ui';
 import { provinceBlendAt, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { addressFromView, sectorOf } from '../world.ts';
 import { createFieldJournalStore, type FieldJournalStore } from './store.ts';
 
@@ -55,15 +56,6 @@ const PROVINCE_SAMPLE_STEP_M = 25;
 const SURVEY_DEDUP_TIME_S = 4;
 const SURVEY_DEDUP_DIST_M = 20;
 const LANDMARK_DEDUP_DIST_M = 15;
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el?.tagName) return false;
-  if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
-  if (el.tagName !== 'INPUT') return false;
-  const type = (el as HTMLInputElement).type;
-  return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
-}
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
@@ -101,20 +93,47 @@ export function shouldIgnoreJournalHotkey(
   e: Pick<
     KeyboardEvent,
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  >,
+  > & {
+    readonly isComposing?: boolean;
+    readonly keyCode?: number;
+    readonly composedPath?: () => unknown[];
+  },
   doc: Pick<Document, 'querySelector'> | undefined,
 ): boolean {
-  if (e.defaultPrevented || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
-    return true;
-  }
-  if (isEditableTarget(e.target)) return true;
-  if (isEditableTarget((doc as Document | undefined)?.activeElement ?? null)) return true;
-  if (doc?.querySelector('dialog[open]')) return true;
+  if (!e || typeof e !== 'object') return true;
   if (
-    doc?.querySelector('.aw-ui.aw-clean') ||
-    (doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')
+    e.defaultPrevented ||
+    e.repeat ||
+    e.isComposing ||
+    e.keyCode === 229 ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.shiftKey
   ) {
     return true;
+  }
+  let pathTarget: EventTarget | null | undefined = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget) || isEditableKeyTarget(e.target)) return true;
+  if (isEditableKeyTarget((doc as Document | undefined)?.activeElement ?? null)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if ((doc as Document | undefined)?.documentElement?.classList?.contains('aw-clean')) {
+    return true;
+  }
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])')) return true;
+      if (doc.querySelector('.aw-ui.aw-clean')) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
   }
   return false;
 }
@@ -250,13 +269,21 @@ export function attachFieldJournal(
   }> = [];
 
   const currentPose = (): { pos: RingPos; look: readonly [number, number] } | null => {
-    const live = app.readLiveView();
-    if (live && isFinitePos(live.pos) && isFiniteLook(live.look)) {
-      return { pos: live.pos, look: live.look };
+    try {
+      const live = app.readLiveView?.();
+      if (live && isFinitePos(live.pos) && isFiniteLook(live.look)) {
+        return { pos: live.pos, look: live.look };
+      }
+    } catch {
+      // Fall back to snapshot/cached pose if readLiveView throws.
     }
-    const cur = app.readCurrentView?.();
-    if (cur && isFinitePos(cur.pos) && isFiniteLook(cur.look)) {
-      return { pos: cur.pos, look: cur.look };
+    try {
+      const cur = app.readCurrentView?.();
+      if (cur && isFinitePos(cur.pos) && isFiniteLook(cur.look)) {
+        return { pos: cur.pos, look: cur.look };
+      }
+    } catch {
+      // Fall back to last cached pose if readCurrentView throws.
     }
     return lastPose;
   };
@@ -327,7 +354,9 @@ export function attachFieldJournal(
       summary,
       status: lastStatus,
     };
-    doc.dispatchEvent(new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, { detail }));
+    safeCall(() =>
+      doc.dispatchEvent(new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, { detail })),
+    );
   };
 
   const recordWithEarlyBuffer = (req: {
@@ -499,7 +528,7 @@ export function attachFieldJournal(
   });
 
   const offSurvey = app.sim?.on('survey', (msg) => {
-    if (stopped || !activeSpec) return;
+    if (stopped || !activeSpec || !msg || typeof msg !== 'object') return;
     if (msg.kind !== 'ground' && msg.kind !== 'arch') return;
     const pose = currentPose();
     if (!pose) return;
@@ -516,15 +545,17 @@ export function attachFieldJournal(
     lastSurveyPos = { ...pose.pos };
 
     const sec = sectorOf(activeSpec, pose.pos);
+    const distanceM =
+      typeof msg.distanceM === 'number' && Number.isFinite(msg.distanceM) ? msg.distanceM : 0;
     const out = recordWithEarlyBuffer({
       kind: 'survey',
       pos: pose.pos,
       yawRad: pose.look[0],
       pitchRad: pose.look[1],
       provinceId: resolveProvince(pose.pos),
-      sectorCode: msg.sector ?? sec.sector,
+      sectorCode: typeof msg.sector === 'string' ? msg.sector : sec.sector,
       elevationM: pose.pos.h,
-      distanceM: msg.distanceM ?? 0,
+      distanceM,
       tags: surveyTagsFromResult(msg),
       glyph: null,
       simTimeS: lastSimTimeS,
@@ -578,7 +609,7 @@ export function attachFieldJournal(
   const onAction = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<FieldJournalActionDetail | undefined>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
 
     if (detail.action === 'clear-status') {
       lastStatus = null;
@@ -672,17 +703,21 @@ export function attachFieldJournal(
     if (!target) return;
 
     if (detail.action === 'jump') {
-      app.sim?.send({
-        v: PROTOCOL_VERSION,
-        type: 'teleport',
-        pos: target.pos,
-        look: [target.yawRad, target.pitchRad],
-      });
-      app.sim?.send({
-        v: PROTOCOL_VERSION,
-        type: 'debugHop',
-        kind: 'ground',
-      });
+      safeCall(() =>
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'teleport',
+          pos: target.pos,
+          look: [target.yawRad, target.pitchRad],
+        }),
+      );
+      safeCall(() =>
+        app.sim?.send({
+          v: PROTOCOL_VERSION,
+          type: 'debugHop',
+          kind: 'ground',
+        }),
+      );
       lastStatus = { kind: 'ok', text: `Jumped to ${target.sectorCode || 'logged site'}.` };
       publish();
       return;
@@ -697,7 +732,13 @@ export function attachFieldJournal(
         target.simTimeS,
       );
       const url = `${origin}${path}`;
-      void copyText(url).then(
+      let copyPromise: Promise<void>;
+      try {
+        copyPromise = Promise.resolve(copyText(url));
+      } catch (err) {
+        copyPromise = Promise.reject(err);
+      }
+      void copyPromise.then(
         () => {
           if (stopped) return;
           lastStatus = { kind: 'ok', text: 'Exact ring address copied.' };
@@ -736,6 +777,11 @@ export function attachFieldJournal(
       if (stopped) return;
       stopped = true;
       loadGen++;
+      lastPose = null;
+      lastOdometerPos = null;
+      lastProvinceSamplePos = null;
+      lastSurveyPos = null;
+      earlyEntries = [];
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
@@ -746,7 +792,10 @@ export function attachFieldJournal(
       if (ownsStore && store) {
         const s = store;
         store = null;
-        void s.flush().finally(() => s.dispose());
+        void s
+          .flush()
+          .catch(() => {})
+          .finally(() => safeCall(() => s.dispose()));
       }
       if (doc) {
         safeCall(() =>

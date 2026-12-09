@@ -28,13 +28,14 @@ class WeatherProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options.processorOptions ?? {}) as Partial<WeatherWorkletOptions>;
+    const opts = (options?.processorOptions ?? {}) as Partial<WeatherWorkletOptions>;
     if (opts.initialParams) sanitizeWeatherParams(opts.initialParams, this.#params);
     this.#voice = new WeatherVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<WeatherIn>) => this.#onMessage(ev.data);
+    this.port.onmessage = (ev: MessageEvent<WeatherIn>) => this.#onMessage(ev?.data);
   }
 
-  #onMessage(m: WeatherIn): void {
+  #onMessage(m: WeatherIn | null | undefined): void {
+    if (!m || typeof m !== 'object') return;
     switch (m.type) {
       case 'params':
         mergeWeatherParams(this.#params, m.params);
@@ -52,7 +53,11 @@ class WeatherProcessor extends AudioWorkletProcessor {
           activeThunder: this.#voice.activeThunderVoices,
           totalThunderArrived: this.#voice.totalThunderArrived,
         };
-        this.port.postMessage(out);
+        try {
+          this.port.postMessage(out);
+        } catch {
+          // Ignore closed-port errors if main thread tore down mid-reply.
+        }
         break;
       }
       case 'stop':
@@ -76,9 +81,21 @@ class WeatherProcessor extends AudioWorkletProcessor {
         pan: this.#voice.lastArrivalPan,
         intensity: this.#voice.lastArrivalIntensity,
       };
-      this.port.postMessage(msg);
+      try {
+        this.port.postMessage(msg);
+      } catch {
+        // Ignore closed-port errors on audio thread.
+      }
     }
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    for (let c = 2; c < out.length; c++) {
+      const ch = out[c];
+      if (!ch) continue;
+      if (ch.length === left.length) ch.set(left);
+      else {
+        const copyLen = Math.min(ch.length, left.length);
+        for (let i = 0; i < copyLen; i++) ch[i] = left[i] ?? 0;
+      }
+    }
     this.#blocks++;
     return true;
   }

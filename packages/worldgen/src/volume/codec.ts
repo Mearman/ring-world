@@ -40,18 +40,24 @@ export function encodeVolumeChunk(
   if (!Number.isSafeInteger(cs)) {
     throw new RangeError(`volume chunk: invalid chunk s index ${cs}`);
   }
+  const cleanCs = cs === 0 ? 0 : cs;
   if (!Number.isInteger(cu) || cu < INT32_MIN || cu > INT32_MAX) {
     throw new RangeError(`volume chunk: invalid chunk u index ${cu}`);
   }
   if (!Number.isInteger(ch) || ch < INT32_MIN || ch > INT32_MAX) {
     throw new RangeError(`volume chunk: invalid chunk h index ${ch}`);
   }
-  if (sdf.length !== VOLUME_CHUNK_CELL_COUNT) {
-    throw new RangeError(`volume chunk sdf length ${sdf.length} !== ${VOLUME_CHUNK_CELL_COUNT}`);
-  }
-  if (material !== null && material.length !== VOLUME_CHUNK_CELL_COUNT) {
+  if (!(sdf instanceof Int8Array) || sdf.length !== VOLUME_CHUNK_CELL_COUNT) {
     throw new RangeError(
-      `volume chunk material length ${material.length} !== ${VOLUME_CHUNK_CELL_COUNT}`,
+      `volume chunk sdf length ${sdf instanceof Int8Array ? sdf.length : 'invalid'} !== ${VOLUME_CHUNK_CELL_COUNT}`,
+    );
+  }
+  if (
+    material !== null &&
+    (!(material instanceof Uint8Array) || material.length !== VOLUME_CHUNK_CELL_COUNT)
+  ) {
+    throw new RangeError(
+      `volume chunk material length ${material instanceof Uint8Array ? material.length : 'invalid'} !== ${VOLUME_CHUNK_CELL_COUNT}`,
     );
   }
   const hasMat = material !== null;
@@ -61,7 +67,7 @@ export function encodeVolumeChunk(
   view.setUint8(1, hasMat ? VOLUME_CHUNK_FLAG_MATERIAL : 0);
   view.setUint16(2, 0, true);
   view.setUint32(4, 0, true);
-  view.setFloat64(8, cs, true);
+  view.setFloat64(8, cleanCs, true);
   view.setInt32(16, cu, true);
   view.setInt32(20, ch, true);
   new Int8Array(buf, VOLUME_CHUNK_HEADER_BYTES, VOLUME_CHUNK_CELL_COUNT).set(sdf);
@@ -76,7 +82,12 @@ export function decodeVolumeChunk(buf: ArrayBuffer): DecodedVolumeChunk {
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < VOLUME_CHUNK_HEADER_BYTES) {
     throw new RangeError('volume chunk: buffer too short');
   }
-  const view = new DataView(buf);
+  let view: DataView;
+  try {
+    view = new DataView(buf);
+  } catch {
+    throw new RangeError('volume chunk: detached or invalid buffer');
+  }
   const version = view.getUint8(0);
   if (version !== VOLUME_CHUNK_FORMAT_VERSION) {
     throw new RangeError(`volume chunk: unsupported version ${version}`);
@@ -93,10 +104,11 @@ export function decodeVolumeChunk(buf: ArrayBuffer): DecodedVolumeChunk {
   if (buf.byteLength !== expected) {
     throw new RangeError(`volume chunk: byte length ${buf.byteLength} !== ${expected}`);
   }
-  const cs = view.getFloat64(8, true);
-  if (!Number.isSafeInteger(cs)) {
-    throw new RangeError(`volume chunk: invalid chunk s index ${cs}`);
+  const rawCs = view.getFloat64(8, true);
+  if (!Number.isSafeInteger(rawCs)) {
+    throw new RangeError(`volume chunk: invalid chunk s index ${rawCs}`);
   }
+  const cs = rawCs === 0 ? 0 : rawCs;
   const cu = view.getInt32(16, true);
   const ch = view.getInt32(20, true);
   const sdf = new Int8Array(VOLUME_CHUNK_CELL_COUNT);
