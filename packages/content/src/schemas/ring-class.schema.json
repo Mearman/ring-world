@@ -49,9 +49,50 @@
       "description": "Rim wall height above the floor, metres."
     },
     "sectorSizeM": {
-      "description": "Edge of a named sector (07), metres. A whole multiple of CIRC_QUANTUM_M.",
+      "description": "Edge of a named sector (07), metres. A whole multiple of circQuantumM (default CIRC_QUANTUM_M).",
       "type": "number",
       "exclusiveMinimum": 0
+    },
+    "circQuantumM": {
+      "description": "Circumference quantisation quantum in metres (default CIRC_QUANTUM_M = 262144; 4096 for enclosed cylinders).",
+      "type": "integer",
+      "minimum": 4096
+    },
+    "enclosure": {
+      "description": "Habitat atmospheric boundary: open-rim (default) or enclosed endcapped cylinder.",
+      "enum": ["open-rim", "enclosed"]
+    },
+    "endcapShape": {
+      "description": "Silhouette of cylinder endcaps when enclosed.",
+      "enum": ["flat", "hemisphere", "bowl"]
+    },
+    "endcapFeatures": {
+      "description": "Macro structures mounted on enclosed cylinder endcaps.",
+      "enum": ["none", "docking-hub", "rama-poles"]
+    },
+    "stripCount": {
+      "description": "Number of alternating land + window strip pairs (0 = solid 360-degree wall).",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 6
+    },
+    "windowFraction": {
+      "description": "Fraction of each strip pair that is glazed window, in [0, 0.7].",
+      "type": "number",
+      "minimum": 0,
+      "maximum": 0.7
+    },
+    "windowDeck": {
+      "description": "Window strip traversal policy: walkable transparent deck or walled boundary.",
+      "enum": ["walkable", "walled"]
+    },
+    "macroLayout": {
+      "description": "Macro axial terrain layout.",
+      "enum": ["standard", "annular-sea"]
+    },
+    "cycleMode": {
+      "description": "Diurnal cycle mode for linear-strips lighting.",
+      "enum": ["raman-ramp", "diurnal", "steady"]
     },
     "tilePool": {
       "description": "Hint for the resident terrain tile pool (plan section 8), by quality. To be tuned by measurement.",
@@ -149,7 +190,9 @@
           "description": "Artificial only: kinds of built light allowed.",
           "type": "array",
           "minItems": 1,
-          "items": { "enum": ["axis-line", "track-sun"] }
+          "items": {
+            "enum": ["axis-line", "track-sun", "axial-rod", "linear-strips", "mirrors"]
+          }
         }
       }
     }

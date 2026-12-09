@@ -1,4 +1,4 @@
-import type { KnownRingClass, KnownStarClass } from '@arcward/core';
+import type { KnownCylinderClass, KnownRingClass, KnownStarClass } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import {
   formatIssues,
@@ -18,6 +18,7 @@ import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
 // Lazy glob: lists the files without loading them.
 const STILLS = Object.keys(import.meta.glob('../../../assets/concepts/**/*.jpg'));
 const RING_CLASSES: KnownRingClass[] = ['bishop', 'great', 'orbital', 'small', 'tuned'];
+const CYLINDER_CLASSES: KnownCylinderClass[] = ['colony-closed', 'oneill', 'rama'];
 const STAR_CLASSES: KnownStarClass[] = ['binary', 'orange', 'red', 'white', 'yellow'];
 
 const real = {
@@ -35,8 +36,10 @@ describe('content files', () => {
 
   it('include every shipped ring class and star class (more may be added as files)', () => {
     expect(ringClasses.map((r) => r.id)).toEqual(expect.arrayContaining(RING_CLASSES));
+    expect(ringClasses.map((r) => r.id)).toEqual(expect.arrayContaining(CYLINDER_CLASSES));
     expect(starClasses.map((s) => s.id)).toEqual(expect.arrayContaining(STAR_CLASSES));
     for (const id of RING_CLASSES) expect(ringClass(id).id).toBe(id);
+    for (const id of CYLINDER_CLASSES) expect(ringClass(id).id).toBe(id);
     for (const id of STAR_CLASSES) expect(starClass(id).id).toBe(id);
   });
 
@@ -155,6 +158,26 @@ describe('ring classes follow design section 01', () => {
       expect(hi, s.id).toBeLessThanOrEqual(great.radiusM[1] * 1.01);
     }
   });
+  it('cylinder classes match design section 01 enclosed physics', () => {
+    const cylinderTable: Record<
+      KnownCylinderClass,
+      { spinMps: number; periodS: number; areaKm2: number }
+    > = {
+      oneill: { spinMps: 195.85, periodS: 125.5, areaKm2: 805.3 },
+      'colony-closed': { spinMps: 178.79, periodS: 114.5, areaKm2: 671.1 },
+      rama: { spinMps: 207.27, periodS: 237.1, areaKm2: 2457.6 },
+    };
+    for (const id of CYLINDER_CLASSES) {
+      const rc = ringClass(id);
+      const { radiusM, widthM, gravityG } = rc.reference;
+      const row = cylinderTable[id];
+      expect(rc.enclosure).toBe('enclosed');
+      expect(rc.drawWeight).toBe(0);
+      expect(spinMps(radiusM, gravityG)).toBeCloseTo(row.spinMps, 1);
+      expect(rotationS(radiusM, gravityG)).toBeCloseTo(row.periodS, 0);
+      expect(areaM2(radiusM, widthM) / 1e6).toBeCloseTo(row.areaKm2, 0);
+    }
+  });
 });
 
 describe('light schemes follow design section 02', () => {
@@ -164,12 +187,16 @@ describe('light schemes follow design section 02', () => {
     return (opts.find((o) => o.kind === kind)?.weight ?? 0) / total;
   };
 
-  it('rings with their star inside use shadow squares only; no other ring can', () => {
+  it('rings with their star inside use shadow squares only; open outside rings offer orbital; enclosed cylinders use artificial', () => {
     expect(ringClass('great').starInside).toBe(true);
     expect(ringClass('great').light.map((l) => l.kind)).toEqual(['squares']);
     for (const rc of ringClasses.filter((r) => !r.starInside)) {
       expect(rc.light.some((l) => l.kind === 'squares')).toBe(false);
-      expect(rc.light.some((l) => l.kind === 'orbital')).toBe(true);
+      if (rc.enclosure === 'enclosed') {
+        expect(rc.light.some((l) => l.kind === 'artificial')).toBe(true);
+      } else {
+        expect(rc.light.some((l) => l.kind === 'orbital')).toBe(true);
+      }
     }
   });
 

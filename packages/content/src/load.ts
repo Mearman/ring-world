@@ -1,4 +1,4 @@
-import { CIRC_QUANTUM_M } from '@arcward/core';
+import { CIRC_QUANTUM_M, MIN_CIRC_QUANTUM_M } from '@arcward/core';
 import { AU_M, RIM_WALL_SCALE_HEIGHTS, SCALE_HEIGHT_1G_M, SUN_RADIUS_M } from './physics.ts';
 import { assertSupported, checkSchema, type Schema } from './schema-check.ts';
 import materialSchema from './schemas/material.schema.json' with { type: 'json' };
@@ -194,19 +194,25 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
     if (!inRange(ref.radiusM, rc.radiusM)) add(file, 'reference.radiusM is outside radiusM');
     if (!inRange(ref.widthM, rc.widthM)) add(file, 'reference.widthM is outside widthM');
     if (!inRange(ref.gravityG, rc.gravityG)) add(file, 'reference.gravityG is outside gravityG');
-    if (rc.sectorSizeM % CIRC_QUANTUM_M !== 0) {
+    const quantum = rc.circQuantumM ?? CIRC_QUANTUM_M;
+    if (quantum % MIN_CIRC_QUANTUM_M !== 0 || CIRC_QUANTUM_M % quantum !== 0) {
       add(
         file,
-        `sectorSizeM ${rc.sectorSizeM} is not a whole multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
+        `circQuantumM ${quantum} must be divisible by MIN_CIRC_QUANTUM_M (${MIN_CIRC_QUANTUM_M}) and divide CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
       );
     }
+    if (rc.sectorSizeM % quantum !== 0) {
+      add(file, `sectorSizeM ${rc.sectorSizeM} is not a whole multiple of quantum (${quantum})`);
+    }
     if (rc.tilePool.low > rc.tilePool.high) add(file, 'tilePool.low is larger than tilePool.high');
-    const needWall = (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / rc.gravityG[0];
-    if (rc.rimWallHeightM[0] < needWall) {
-      add(
-        file,
-        `rimWallHeightM min ${rc.rimWallHeightM[0]} m cannot hold air at ${rc.gravityG[0]} g: needs ${Math.ceil(needWall)} m (${RIM_WALL_SCALE_HEIGHTS} scale heights)`,
-      );
+    if ((rc.enclosure ?? 'open-rim') === 'open-rim') {
+      const needWall = (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / rc.gravityG[0];
+      if (rc.rimWallHeightM[0] < needWall) {
+        add(
+          file,
+          `rimWallHeightM min ${rc.rimWallHeightM[0]} m cannot hold air at ${rc.gravityG[0]} g: needs ${Math.ceil(needWall)} m (${RIM_WALL_SCALE_HEIGHTS} scale heights)`,
+        );
+      }
     }
     if (rc.rimWallHeightM[1] >= rc.radiusM[0]) add(file, 'rim walls taller than the radius');
 

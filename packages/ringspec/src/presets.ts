@@ -20,7 +20,7 @@ function presetFor(rc: RingClassData): RingOverrides {
   const p: RingOverrides = {
     ringClass: rc.id,
     // Already on the circumference grid, so the preset needs no correction.
-    radiusM: quantiseCircumference(rc.reference.radiusM, rc.radiusM) / TWO_PI,
+    radiusM: quantiseCircumference(rc.reference.radiusM, rc.radiusM, rc.circQuantumM) / TWO_PI,
     widthM: rc.reference.widthM,
     gravityG: rc.reference.gravityG,
   };

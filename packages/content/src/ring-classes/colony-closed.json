@@ -1,0 +1,39 @@
+{
+  "$schema": "../schemas/ring-class.schema.json",
+  "id": "colony-closed",
+  "name": "Closed colony",
+  "summary": "Side 3 closed-type cylinder. Solid 360-degree interior land lit along the spin axis by a central light rod.",
+  "starInside": false,
+  "drawWeight": 0,
+  "circQuantumM": 4096,
+  "enclosure": "enclosed",
+  "endcapShape": "hemisphere",
+  "endcapFeatures": "docking-hub",
+  "stripCount": 0,
+  "windowFraction": 0,
+  "windowDeck": "walkable",
+  "macroLayout": "standard",
+  "radiusM": [2000, 6500],
+  "widthM": [12000, 50000],
+  "gravityG": [0.5, 1.2],
+  "rimWallHeightM": [0, 0],
+  "sectorSizeM": 4096,
+  "tilePool": { "low": 512, "high": 1536 },
+  "light": [
+    {
+      "kind": "artificial",
+      "weight": 1,
+      "artificialKinds": ["axial-rod"],
+      "dayLengthS": [14400, 172800]
+    }
+  ],
+  "reference": { "radiusM": 3259.49, "widthM": 32768, "gravityG": 1 },
+  "atmosphereProfile": {
+    "starClass": "yellow",
+    "starTint": [0.96, 0.98, 1],
+    "artificialStarTint": [0.95, 0.97, 1],
+    "tintRGB": [0.18, 0.5, 1],
+    "density": [0.9, 1.05],
+    "haze": [0.1, 0.26]
+  }
+}

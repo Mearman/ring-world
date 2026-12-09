@@ -10,14 +10,23 @@ import {
   starClasses,
 } from '@arcward/content';
 import {
+  type ArtificialLight,
+  type ArtificialLightKind,
   CIRC_QUANTUM_M,
   type Condition,
+  type EnclosureKind,
+  type EndcapFeatures,
+  type EndcapShape,
   GEN_VERSION,
   type LightScheme,
+  type LinearStripCycleMode,
+  type MacroLayoutKind,
   type Rgb,
   type RingOverrides,
+  type RingShell,
   type RingSpec,
   type Seed,
+  type WindowDeckMode,
 } from '@arcward/core';
 import { dsqrt } from '@arcward/detmath';
 import { seedFromName } from '@arcward/rng';
@@ -85,23 +94,30 @@ export interface RingSpecResult {
   corrected: RingOverrides;
 }
 
-const CIRC_PER_RAD_N = TWO_PI / CIRC_QUANTUM_M;
-const MAX_QUANTUM_N = Math.floor(Number.MAX_VALUE / CIRC_QUANTUM_M);
-
-/** The circumference for a radius, a whole number of CIRC_QUANTUM_M, kept inside `range` where it can be. */
-export function quantiseCircumference(radiusM: number, range: Range): number {
+/**
+ * The circumference for a radius, a whole number of `quantumM` (default `CIRC_QUANTUM_M`),
+ * kept inside `range` where it can be.
+ */
+export function quantiseCircumference(
+  radiusM: number,
+  range: Range,
+  quantumM = CIRC_QUANTUM_M,
+): number {
+  const q = Number.isFinite(quantumM) && quantumM > 0 ? quantumM : CIRC_QUANTUM_M;
+  const circPerRad = TWO_PI / q;
+  const maxN = Math.floor(Number.MAX_VALUE / q);
   const loR = Array.isArray(range) ? range[0] : Number.NaN;
   const hiR = Array.isArray(range) ? range[1] : Number.NaN;
   const lo = Number.isFinite(loR)
-    ? Math.max(1, Math.min(MAX_QUANTUM_N, Math.ceil(CIRC_PER_RAD_N * Math.max(0, loR))))
+    ? Math.max(1, Math.min(maxN, Math.ceil(circPerRad * Math.max(0, loR))))
     : 1;
   const hi = Number.isFinite(hiR)
-    ? Math.min(MAX_QUANTUM_N, Math.floor(CIRC_PER_RAD_N * Math.max(0, hiR)))
-    : MAX_QUANTUM_N;
-  let n = Number.isFinite(radiusM) ? Math.round(CIRC_PER_RAD_N * Math.max(0, radiusM)) : lo;
+    ? Math.min(maxN, Math.floor(circPerRad * Math.max(0, hiR)))
+    : maxN;
+  let n = Number.isFinite(radiusM) ? Math.round(circPerRad * Math.max(0, radiusM)) : lo;
   if (lo <= hi) n = Math.min(Math.max(n, lo), hi);
-  else n = Math.min(Math.max(1, n), MAX_QUANTUM_N);
-  return Math.max(1, n) * CIRC_QUANTUM_M;
+  else n = Math.min(Math.max(1, n), maxN);
+  return Math.max(1, n) * q;
 }
 
 /** v = sqrt(g r), m/s (01). */
@@ -165,6 +181,36 @@ function rangeOf(r: Range | undefined, what: string, rc: RingClassData): Range {
   return r;
 }
 
+const ALL_ARTIFICIAL_KINDS: readonly ArtificialLightKind[] = [
+  'axis-line',
+  'track-sun',
+  'axial-rod',
+  'linear-strips',
+  'mirrors',
+];
+const ARTIFICIAL_KIND_SET = new Set<string>(ALL_ARTIFICIAL_KINDS);
+const CYCLE_MODE_SET = new Set<string>(['raman-ramp', 'diurnal', 'steady']);
+const ENCLOSURE_SET = new Set<string>(['open-rim', 'enclosed']);
+const ENDCAP_SHAPE_SET = new Set<string>(['flat', 'hemisphere', 'bowl']);
+const ENDCAP_FEATURES_SET = new Set<string>(['none', 'docking-hub', 'rama-poles']);
+const WINDOW_DECK_SET = new Set<string>(['walkable', 'walled']);
+const MACRO_LAYOUT_SET = new Set<string>(['standard', 'annular-sea']);
+
+const isArtificialKind = (v: unknown): v is ArtificialLightKind =>
+  typeof v === 'string' && ARTIFICIAL_KIND_SET.has(v);
+const isCycleMode = (v: unknown): v is LinearStripCycleMode =>
+  typeof v === 'string' && CYCLE_MODE_SET.has(v);
+const isEnclosure = (v: unknown): v is EnclosureKind =>
+  typeof v === 'string' && ENCLOSURE_SET.has(v);
+const isEndcapShape = (v: unknown): v is EndcapShape =>
+  typeof v === 'string' && ENDCAP_SHAPE_SET.has(v);
+const isEndcapFeatures = (v: unknown): v is EndcapFeatures =>
+  typeof v === 'string' && ENDCAP_FEATURES_SET.has(v);
+const isWindowDeck = (v: unknown): v is WindowDeckMode =>
+  typeof v === 'string' && WINDOW_DECK_SET.has(v);
+const isMacroLayout = (v: unknown): v is MacroLayoutKind =>
+  typeof v === 'string' && MACRO_LAYOUT_SET.has(v);
+
 /**
  * Build a ring from a seed. `name` is carried into the spec for display only; it does not
  * change what is generated.
@@ -224,6 +270,8 @@ export function ringSpecFromSeed(
     corrected.starClass = sc.id;
   }
 
+  const quantumM = rc.circQuantumM ?? CIRC_QUANTUM_M;
+
   // Radius, and where the star is inside the ring, the star's luminosity (03: for a ring
   // round its own star, the radius follows the star, at Earth's sunlight, r = sqrt(L) AU).
   const uLum = unit(seed, 'luminosity');
@@ -236,7 +284,7 @@ export function ringSpecFromSeed(
       r0 = clampTo(o.radiusM as number, rc.radiusM);
       if (!starGiven) {
         // From the built (quantised) radius, so feeding `corrected` back picks the same star.
-        const au = quantiseCircumference(r0, rc.radiusM) / TWO_PI / AU_M;
+        const au = quantiseCircumference(r0, rc.radiusM, quantumM) / TWO_PI / AU_M;
         const need = au * au;
         sc = fitting(
           starClasses,
@@ -250,7 +298,7 @@ export function ringSpecFromSeed(
     } else {
       r0 = clampTo(dsqrt(logLerp(sc.luminositySun, uLum)) * AU_M, rc.radiusM);
     }
-    circumferenceM = quantiseCircumference(r0, rc.radiusM);
+    circumferenceM = quantiseCircumference(r0, rc.radiusM, quantumM);
     const r = circumferenceM / TWO_PI;
     // Earth's sunlight at this radius, unless the star cannot shine that brightly.
     const au = r / AU_M;
@@ -260,7 +308,7 @@ export function ringSpecFromSeed(
     const r0 = radiusGiven
       ? clampTo(o.radiusM as number, rc.radiusM)
       : logLerp(rc.radiusM, unit(seed, 'radius'));
-    circumferenceM = quantiseCircumference(r0, rc.radiusM);
+    circumferenceM = quantiseCircumference(r0, rc.radiusM, quantumM);
     luminositySun = logLerp(sc.luminositySun, uLum);
     // The ring orbits where the star gives Earth's sunlight.
     starDistanceM = dsqrt(luminositySun) * AU_M;
@@ -282,6 +330,101 @@ export function ringSpecFromSeed(
   const spinMps = spinFor(radiusM, gravityG);
   const rotationS = circumferenceM / spinMps;
 
+  // Parametric enclosure & hull aperture structure.
+  const classEnclosure: EnclosureKind = rc.enclosure ?? 'open-rim';
+  let enclosure: EnclosureKind = classEnclosure;
+  if (o.enclosure !== undefined) {
+    if (isEnclosure(o.enclosure)) {
+      enclosure = classEnclosure === 'enclosed' ? 'enclosed' : o.enclosure;
+    }
+    corrected.enclosure = enclosure;
+  }
+
+  const defaultEndcapShape: EndcapShape =
+    enclosure === 'enclosed' ? (rc.endcapShape ?? 'hemisphere') : 'flat';
+  let endcapShape: EndcapShape = defaultEndcapShape;
+  if (o.endcapShape !== undefined) {
+    endcapShape =
+      enclosure === 'open-rim'
+        ? 'flat'
+        : isEndcapShape(o.endcapShape)
+          ? o.endcapShape
+          : defaultEndcapShape;
+    corrected.endcapShape = endcapShape;
+  }
+
+  const defaultEndcapFeatures: EndcapFeatures =
+    enclosure === 'enclosed' ? (rc.endcapFeatures ?? 'none') : 'none';
+  let endcapFeatures: EndcapFeatures = defaultEndcapFeatures;
+  if (o.endcapFeatures !== undefined) {
+    endcapFeatures =
+      enclosure === 'open-rim'
+        ? 'none'
+        : isEndcapFeatures(o.endcapFeatures)
+          ? o.endcapFeatures
+          : defaultEndcapFeatures;
+    corrected.endcapFeatures = endcapFeatures;
+  }
+
+  const defaultStripCount = enclosure === 'enclosed' ? (rc.stripCount ?? 0) : 0;
+  let stripCount = defaultStripCount;
+  if (o.stripCount !== undefined) {
+    stripCount =
+      enclosure === 'open-rim'
+        ? 0
+        : Number.isFinite(o.stripCount)
+          ? Math.min(6, Math.max(0, Math.round(o.stripCount)))
+          : defaultStripCount;
+    corrected.stripCount = stripCount;
+  }
+
+  const defaultWindowFraction = stripCount > 0 ? (rc.windowFraction ?? 0.5) : 0;
+  let windowFraction = defaultWindowFraction;
+  if (o.windowFraction !== undefined) {
+    windowFraction =
+      stripCount === 0
+        ? 0
+        : Number.isFinite(o.windowFraction)
+          ? Math.round(clampTo(o.windowFraction, [0, 0.7]) * 1000) / 1000
+          : defaultWindowFraction;
+    corrected.windowFraction = windowFraction;
+  }
+
+  const defaultWindowDeck: WindowDeckMode = rc.windowDeck ?? 'walkable';
+  let windowDeck: WindowDeckMode = defaultWindowDeck;
+  if (o.windowDeck !== undefined) {
+    windowDeck = isWindowDeck(o.windowDeck) ? o.windowDeck : defaultWindowDeck;
+    corrected.windowDeck = windowDeck;
+  }
+
+  const defaultMacroLayout: MacroLayoutKind = rc.macroLayout ?? 'standard';
+  let macroLayout: MacroLayoutKind = defaultMacroLayout;
+  if (o.macroLayout !== undefined) {
+    macroLayout = isMacroLayout(o.macroLayout) ? o.macroLayout : defaultMacroLayout;
+    corrected.macroLayout = macroLayout;
+  }
+
+  const defaultCycleMode: LinearStripCycleMode = rc.cycleMode ?? 'raman-ramp';
+  let cycleMode: LinearStripCycleMode = defaultCycleMode;
+  if (o.cycleMode !== undefined) {
+    cycleMode = isCycleMode(o.cycleMode) ? o.cycleMode : defaultCycleMode;
+    corrected.cycleMode = cycleMode;
+  }
+
+  const hasShellOverride =
+    o.enclosure !== undefined ||
+    o.endcapShape !== undefined ||
+    o.endcapFeatures !== undefined ||
+    o.stripCount !== undefined ||
+    o.windowFraction !== undefined ||
+    o.windowDeck !== undefined ||
+    o.macroLayout !== undefined;
+
+  const reliefScale =
+    enclosure === 'enclosed'
+      ? Math.round(clampTo(radiusM / 20_000, [0.12, 1]) * 10_000) / 10_000
+      : 1;
+
   // Condition, used by artificial light.
   const condition = weighted(CONDITION_WEIGHTS, (c) => c[1], unit(seed, 'condition'))[0];
 
@@ -292,6 +435,9 @@ export function ringSpecFromSeed(
   if (o.light !== undefined) {
     opt = opts.find((l) => l.kind === o.light) ?? likeliestOption(opts);
     corrected.light = opt.kind;
+  } else if (o.artificialKind !== undefined) {
+    const artOpt = opts.find((l) => l.kind === 'artificial');
+    if (artOpt) opt = artOpt;
   }
   const dayGiven = usable(o.dayLengthS, true);
   const uDay = unit(seed, 'day');
@@ -327,6 +473,11 @@ export function ringSpecFromSeed(
         phase,
       },
     };
+    if (o.artificialKind !== undefined) {
+      corrected.artificialKind = isArtificialKind(o.artificialKind)
+        ? o.artificialKind
+        : 'axis-line';
+    }
   } else if (opt.kind === 'orbital') {
     // One rotation is one day (02 option B), so a day override cannot hold.
     dayLengthS = rotationS;
@@ -338,21 +489,50 @@ export function ringSpecFromSeed(
         phase,
       },
     };
+    if (o.artificialKind !== undefined) {
+      corrected.artificialKind = isArtificialKind(o.artificialKind)
+        ? o.artificialKind
+        : 'axis-line';
+    }
   } else {
     const kinds = opt.artificialKinds;
     if (!kinds || kinds.length === 0) {
       throw new Error(`ring class "${rc.id}": artificial light needs artificialKinds`);
     }
+    const allowedArt: readonly ArtificialLightKind[] =
+      enclosure === 'enclosed' ? ALL_ARTIFICIAL_KINDS : kinds;
+    const drawnArt = stream(seed, 'artificialKind').pick(kinds);
+    const artKind: ArtificialLightKind =
+      o.artificialKind !== undefined && allowedArt.includes(o.artificialKind)
+        ? o.artificialKind
+        : drawnArt;
+    if (o.artificialKind !== undefined) {
+      corrected.artificialKind = artKind;
+    }
     const dr = rangeOf(opt.dayLengthS, 'dayLengthS', rc);
     dayLengthS = dayGiven ? clampTo(o.dayLengthS as number, dr) : logLerp(dr, uDay);
+    const artificial: ArtificialLight = {
+      kind: artKind,
+      dayLengthS,
+      phase,
+      condition: ARTIFICIAL_CONDITION[condition],
+    };
+    if (artKind === 'mirrors') {
+      artificial.stripCount = stripCount > 0 ? stripCount : 3;
+      artificial.windowFraction = stripCount > 0 && windowFraction > 0 ? windowFraction : 0.5;
+      artificial.stripPhaseRad = 0;
+      artificial.sunwardSign = 1;
+      artificial.tiltRangeRad = [0.55, 0.95];
+      artificial.mirrorLengthOverW = 1;
+    } else if (artKind === 'linear-strips') {
+      artificial.trenchCount = 6;
+      artificial.stripHalfWidthRad = 0.018;
+      artificial.midbandGapNorm = macroLayout === 'annular-sea' ? 0.2 : 0;
+      artificial.cycleMode = cycleMode;
+    }
     light = {
       kind: 'artificial',
-      artificial: {
-        kind: stream(seed, 'artificialKind').pick(kinds),
-        dayLengthS,
-        phase,
-        condition: ARTIFICIAL_CONDITION[condition],
-      },
+      artificial,
     };
   }
   if (o.dayLengthS !== undefined) corrected.dayLengthS = dayLengthS;
@@ -385,6 +565,21 @@ export function ringSpecFromSeed(
           ? undefined
           : profile.starTint;
 
+  let shell: RingShell | undefined;
+  if (enclosure === 'enclosed' || hasShellOverride) {
+    shell = {
+      enclosure,
+      endcapShape,
+      endcapFeatures,
+      stripCount,
+      windowFraction,
+      stripPhaseRad: 0,
+      windowDeck,
+      macroLayout,
+      reliefScale,
+    };
+  }
+
   const spec: RingSpec = {
     gen: GEN_VERSION,
     name,
@@ -411,6 +606,7 @@ export function ringSpecFromSeed(
     },
     condition: condition as Condition,
     rimWallHeightM: lerp(rc.rimWallHeightM, unit(seed, 'rimWall')),
+    ...(shell ? { shell } : {}),
   };
   return { spec, corrected: canonicalOverrides(corrected) };
 }
@@ -422,10 +618,19 @@ function canonicalOverrides(c: RingOverrides): RingOverrides {
   if (c.radiusM !== undefined) out.radiusM = c.radiusM;
   if (c.widthM !== undefined) out.widthM = c.widthM;
   if (c.light !== undefined) out.light = c.light;
+  if (c.artificialKind !== undefined) out.artificialKind = c.artificialKind;
   if (c.dayLengthS !== undefined) out.dayLengthS = c.dayLengthS;
   if (c.gravityG !== undefined) out.gravityG = c.gravityG;
   if (c.oceanFraction !== undefined) out.oceanFraction = c.oceanFraction;
   if (c.starClass !== undefined) out.starClass = c.starClass;
+  if (c.enclosure !== undefined) out.enclosure = c.enclosure;
+  if (c.endcapShape !== undefined) out.endcapShape = c.endcapShape;
+  if (c.endcapFeatures !== undefined) out.endcapFeatures = c.endcapFeatures;
+  if (c.stripCount !== undefined) out.stripCount = c.stripCount;
+  if (c.windowFraction !== undefined) out.windowFraction = c.windowFraction;
+  if (c.windowDeck !== undefined) out.windowDeck = c.windowDeck;
+  if (c.macroLayout !== undefined) out.macroLayout = c.macroLayout;
+  if (c.cycleMode !== undefined) out.cycleMode = c.cycleMode;
   return out;
 }
 

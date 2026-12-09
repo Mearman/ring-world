@@ -15,6 +15,18 @@ import {
 import type { Range } from './draw.ts';
 
 const CONDITIONS = new Set(['pristine', 'weathered', 'failing', 'wrecked']);
+const ALL_ARTIFICIAL_KINDS = new Set([
+  'axis-line',
+  'track-sun',
+  'axial-rod',
+  'linear-strips',
+  'mirrors',
+]);
+const ENCLOSURES = new Set(['open-rim', 'enclosed']);
+const ENDCAP_SHAPES = new Set(['flat', 'hemisphere', 'bowl']);
+const ENDCAP_FEATURES = new Set(['none', 'docking-hub', 'rama-poles']);
+const WINDOW_DECKS = new Set(['walkable', 'walled']);
+const MACRO_LAYOUTS = new Set(['standard', 'annular-sea']);
 /** Relative slack for values recomputed from a rounded circumference. */
 const SLACK = 1e-12;
 
@@ -57,7 +69,8 @@ export function specProblems(s: RingSpec): string[] {
   if (!rc) return [...p, `no ring class ${s.ringClass}`];
   if (!sc) return [...p, `no star class ${s.star.starClass}`];
 
-  const n = s.circumferenceM / CIRC_QUANTUM_M;
+  const quantumM = rc.circQuantumM ?? CIRC_QUANTUM_M;
+  const n = s.circumferenceM / quantumM;
   if (!Number.isInteger(n) || n < 1) p.push(`circumference ${s.circumferenceM} not quantised`);
   if (rel(s.radiusM, s.circumferenceM / TWO_PI) > 1e-15) p.push('radius != C / 2π');
   if (!within(s.radiusM, rc.radiusM)) p.push(`radius ${s.radiusM} outside class`);
@@ -67,8 +80,25 @@ export function specProblems(s: RingSpec): string[] {
   if (rel(s.spinMps, v) > 1e-9) p.push('spin != sqrt(g r)');
   if (rel(s.rotationS, (TWO_PI * s.radiusM) / v) > 1e-9) p.push('rotation != 2πr / v');
   if (!within(s.rimWallHeightM, rc.rimWallHeightM)) p.push('rim wall outside class');
-  if (s.rimWallHeightM < (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / s.gravityG) {
+  const enclosed = s.shell?.enclosure === 'enclosed' || rc.enclosure === 'enclosed';
+  if (!enclosed && s.rimWallHeightM < (RIM_WALL_SCALE_HEIGHTS * SCALE_HEIGHT_1G_M) / s.gravityG) {
     p.push('rim wall too low to hold the air');
+  }
+
+  if (s.shell !== undefined) {
+    if (!ENCLOSURES.has(s.shell.enclosure)) p.push('shell enclosure invalid');
+    if (!ENDCAP_SHAPES.has(s.shell.endcapShape)) p.push('shell endcapShape invalid');
+    if (!ENDCAP_FEATURES.has(s.shell.endcapFeatures)) p.push('shell endcapFeatures invalid');
+    if (!Number.isInteger(s.shell.stripCount) || s.shell.stripCount < 0 || s.shell.stripCount > 6) {
+      p.push('shell stripCount out of range');
+    }
+    if (s.shell.windowFraction < 0 || s.shell.windowFraction > 0.7) {
+      p.push('shell windowFraction out of range');
+    }
+    if (!WINDOW_DECKS.has(s.shell.windowDeck)) p.push('shell windowDeck invalid');
+    if (!MACRO_LAYOUTS.has(s.shell.macroLayout)) p.push('shell macroLayout invalid');
+    if (s.shell.reliefScale <= 0 || s.shell.reliefScale > 1)
+      p.push('shell reliefScale out of range');
   }
 
   if (!within(s.star.luminositySun, sc.luminositySun)) p.push('luminosity outside star class');
@@ -118,8 +148,12 @@ export function specProblems(s: RingSpec): string[] {
     if (!a || typeof a !== 'object' || Array.isArray(a)) {
       p.push('missing artificial light');
     } else {
+      const allowEnclosedArt =
+        s.shell?.enclosure === 'enclosed' && ALL_ARTIFICIAL_KINDS.has(a.kind);
       if (opt?.dayLengthS && !within(a.dayLengthS, opt.dayLengthS)) p.push('artificial day');
-      if (!opt?.artificialKinds?.includes(a.kind)) p.push('artificial kind not offered');
+      if (!opt?.artificialKinds?.includes(a.kind) && !allowEnclosedArt) {
+        p.push('artificial kind not offered');
+      }
       if (a.condition < 0 || a.condition > 1) p.push('artificial condition');
     }
   }

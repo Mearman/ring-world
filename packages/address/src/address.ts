@@ -1,8 +1,37 @@
-import type { LightKind, RingOverrides, WorldAddress } from '@arcward/core';
+import type {
+  ArtificialLightKind,
+  EnclosureKind,
+  EndcapFeatures,
+  EndcapShape,
+  LightKind,
+  LinearStripCycleMode,
+  MacroLayoutKind,
+  RingOverrides,
+  WindowDeckMode,
+  WorldAddress,
+} from '@arcward/core';
 import { normaliseRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
 
 const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
+const ARTIFICIAL_KINDS: readonly ArtificialLightKind[] = [
+  'axis-line',
+  'track-sun',
+  'axial-rod',
+  'linear-strips',
+  'mirrors',
+];
+const LIGHT_CONVENIENCE_ALIASES: readonly ArtificialLightKind[] = [
+  'axial-rod',
+  'linear-strips',
+  'mirrors',
+];
+const ENCLOSURES: readonly EnclosureKind[] = ['open-rim', 'enclosed'];
+const ENDCAP_SHAPES: readonly EndcapShape[] = ['flat', 'hemisphere', 'bowl'];
+const ENDCAP_FEATURES: readonly EndcapFeatures[] = ['none', 'docking-hub', 'rama-poles'];
+const WINDOW_DECKS: readonly WindowDeckMode[] = ['walkable', 'walled'];
+const MACRO_LAYOUTS: readonly MacroLayoutKind[] = ['standard', 'annular-sea'];
+const CYCLE_MODES: readonly LinearStripCycleMode[] = ['raman-ramp', 'diurnal', 'steady'];
 
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
@@ -198,8 +227,17 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const width = parseNum(query.get('width'));
   const widthM = positive(width === undefined ? undefined : Math.round(width * 1000));
   if (widthM !== undefined) o.widthM = widthM;
-  const light = oneOf(LIGHT_KINDS, query.get('light'));
-  if (light) o.light = light;
+  const rawLight = query.get('light');
+  const light = oneOf(LIGHT_KINDS, rawLight);
+  if (light) {
+    o.light = light;
+  } else {
+    const alias = oneOf(LIGHT_CONVENIENCE_ALIASES, rawLight);
+    if (alias) {
+      o.light = 'artificial';
+      o.artificialKind = alias;
+    }
+  }
   const day = parseDay(query.get('day'));
   if (day !== undefined) o.dayLengthS = day;
   const g = parseNum(query.get('g'));
@@ -209,6 +247,29 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
   const star = className(query.get('star'));
   if (star) o.starClass = star;
+
+  const art = oneOf(ARTIFICIAL_KINDS, query.get('art'));
+  if (art) o.artificialKind = art;
+  const enclosure = oneOf(ENCLOSURES, query.get('enclosure'));
+  if (enclosure) o.enclosure = enclosure;
+  const endcaps = oneOf(ENDCAP_SHAPES, query.get('endcaps'));
+  if (endcaps) o.endcapShape = endcaps;
+  const endcapFeatures = oneOf(ENDCAP_FEATURES, query.get('endcapfeatures'));
+  if (endcapFeatures) o.endcapFeatures = endcapFeatures;
+  const strips = parseNum(query.get('strips'));
+  if (strips !== undefined && Number.isInteger(strips) && strips >= 0 && strips <= 6) {
+    o.stripCount = strips;
+  }
+  const windows = parseNum(query.get('windows'));
+  if (windows !== undefined && windows >= 0 && windows <= 0.7) {
+    o.windowFraction = round(windows, 3);
+  }
+  const windowDeck = oneOf(WINDOW_DECKS, query.get('windowdeck'));
+  if (windowDeck) o.windowDeck = windowDeck;
+  const layout = oneOf(MACRO_LAYOUTS, query.get('layout'));
+  if (layout) o.macroLayout = layout;
+  const cycle = oneOf(CYCLE_MODES, query.get('cycle'));
+  if (cycle) o.cycleMode = cycle;
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -238,8 +299,9 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
 /**
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
- * ocean, star), then flags (sorted). Leaving a field out is how a caller says "default":
- * for example the app shell omits `gen` when it is the latest version.
+ * ocean, star, art, enclosure, endcaps, endcapfeatures, strips, windows, windowdeck, layout,
+ * cycle), then flags (sorted). Leaving a field out is how a caller says "default": for
+ * example the app shell omits `gen` when it is the latest version.
  */
 export function formatAddress(a: WorldAddress): string {
   if (!a || typeof a !== 'object') {
@@ -309,6 +371,36 @@ export function formatAddress(a: WorldAddress): string {
   }
   const starClass = className(o.starClass ?? null);
   if (starClass) q.push(`star=${starClass}`);
+  const art = oneOf(ARTIFICIAL_KINDS, o.artificialKind ?? null);
+  if (art) q.push(`art=${art}`);
+  const enclosure = oneOf(ENCLOSURES, o.enclosure ?? null);
+  if (enclosure) q.push(`enclosure=${enclosure}`);
+  const endcaps = oneOf(ENDCAP_SHAPES, o.endcapShape ?? null);
+  if (endcaps) q.push(`endcaps=${endcaps}`);
+  const endcapFeatures = oneOf(ENDCAP_FEATURES, o.endcapFeatures ?? null);
+  if (endcapFeatures) q.push(`endcapfeatures=${endcapFeatures}`);
+  if (
+    o.stripCount !== undefined &&
+    Number.isInteger(o.stripCount) &&
+    o.stripCount >= 0 &&
+    o.stripCount <= 6
+  ) {
+    q.push(`strips=${o.stripCount}`);
+  }
+  if (
+    o.windowFraction !== undefined &&
+    Number.isFinite(o.windowFraction) &&
+    o.windowFraction >= 0 &&
+    o.windowFraction <= 0.7
+  ) {
+    q.push(`windows=${num(o.windowFraction, 3)}`);
+  }
+  const windowDeck = oneOf(WINDOW_DECKS, o.windowDeck ?? null);
+  if (windowDeck) q.push(`windowdeck=${windowDeck}`);
+  const layout = oneOf(MACRO_LAYOUTS, o.macroLayout ?? null);
+  if (layout) q.push(`layout=${layout}`);
+  const cycle = oneOf(CYCLE_MODES, o.cycleMode ?? null);
+  if (cycle) q.push(`cycle=${cycle}`);
   const flags = normaliseFlags(a.flags);
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 

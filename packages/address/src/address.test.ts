@@ -237,4 +237,41 @@ describe('round trip', () => {
     // 20k deep comparisons take about 1 s alone but passed 5 s when every package's tests
     // ran at once on CI, which made the main workflow fail.
   }, 60_000);
+
+  it('parses, canonicalises, and validates parametric cylinder query parameters', () => {
+    const full = ok(
+      '/r/side-seven?cycle=raman-ramp&layout=annular-sea&windowdeck=walled&windows=0.5&strips=3&endcapfeatures=docking-hub&endcaps=hemisphere&enclosure=enclosed&art=mirrors&light=artificial&class=oneill',
+    );
+    expect(full.overrides).toEqual({
+      ringClass: 'oneill',
+      light: 'artificial',
+      artificialKind: 'mirrors',
+      enclosure: 'enclosed',
+      endcapShape: 'hemisphere',
+      endcapFeatures: 'docking-hub',
+      stripCount: 3,
+      windowFraction: 0.5,
+      windowDeck: 'walled',
+      macroLayout: 'annular-sea',
+      cycleMode: 'raman-ramp',
+    });
+    expect(formatAddress(full)).toBe(
+      '/r/side-seven?class=oneill&light=artificial&art=mirrors&enclosure=enclosed&endcaps=hemisphere&endcapfeatures=docking-hub&strips=3&windows=0.5&windowdeck=walled&layout=annular-sea&cycle=raman-ramp',
+    );
+
+    // Convenience alias ?light=mirrors normalises to canonical ?light=artificial&art=mirrors.
+    const alias = ok('/r/side-seven?class=oneill&light=mirrors');
+    expect(alias.overrides).toEqual({
+      ringClass: 'oneill',
+      light: 'artificial',
+      artificialKind: 'mirrors',
+    });
+    expect(formatAddress(alias)).toBe('/r/side-seven?class=oneill&light=artificial&art=mirrors');
+
+    // Invalid / out-of-range cylinder query values are dropped without losing valid place.
+    const bad = ok(
+      '/r/rama?class=rama&art=laser&enclosure=bubble&endcaps=cone&endcapfeatures=spikes&strips=9&windows=0.9&windowdeck=glass&layout=rings&cycle=blink',
+    );
+    expect(bad.overrides).toEqual({ ringClass: 'rama' });
+  });
 });

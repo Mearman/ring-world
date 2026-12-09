@@ -273,6 +273,128 @@ describe('corrections (07)', () => {
   });
 });
 
+describe('parametric cylinders (oneill, colony-closed, rama)', () => {
+  it('leaves spec.shell omitted on default open rings', () => {
+    const { spec } = ringSpecFromName('amber-hollow');
+    expect(spec.shell).toBeUndefined();
+  });
+
+  it('builds valid presets for oneill, colony-closed, and rama with expected shells and quanta', () => {
+    const cases = [
+      {
+        id: 'oneill',
+        c: 24576,
+        artKind: 'mirrors',
+        enclosure: 'enclosed',
+        endcapShape: 'hemisphere',
+        endcapFeatures: 'docking-hub',
+        stripCount: 3,
+        windowFraction: 0.5,
+        macroLayout: 'standard',
+      },
+      {
+        id: 'colony-closed',
+        c: 20480,
+        artKind: 'axial-rod',
+        enclosure: 'enclosed',
+        endcapShape: 'hemisphere',
+        endcapFeatures: 'docking-hub',
+        stripCount: 0,
+        windowFraction: 0,
+        macroLayout: 'standard',
+      },
+      {
+        id: 'rama',
+        c: 49152,
+        artKind: 'linear-strips',
+        enclosure: 'enclosed',
+        endcapShape: 'bowl',
+        endcapFeatures: 'rama-poles',
+        stripCount: 0,
+        windowFraction: 0,
+        macroLayout: 'annular-sea',
+      },
+    ] as const;
+
+    for (const row of cases) {
+      const { spec, corrected } = ringSpecFromName(`preset-${row.id}`, presets[row.id]);
+      expect(specProblems(spec)).toEqual([]);
+      expect(corrected).toEqual(presets[row.id]);
+      expect(spec.circumferenceM).toBe(row.c);
+      expect(spec.light.kind).toBe('artificial');
+      if (spec.light.kind === 'artificial') {
+        expect(spec.light.artificial.kind).toBe(row.artKind);
+      }
+      expect(spec.shell).toEqual({
+        enclosure: row.enclosure,
+        endcapShape: row.endcapShape,
+        endcapFeatures: row.endcapFeatures,
+        stripCount: row.stripCount,
+        windowFraction: row.windowFraction,
+        stripPhaseRad: 0,
+        windowDeck: 'walkable',
+        macroLayout: row.macroLayout,
+        reliefScale: spec.shell?.reliefScale,
+      });
+      expect(spec.shell?.reliefScale).toBeGreaterThan(0);
+      expect(spec.shell?.reliefScale).toBeLessThan(1);
+    }
+  });
+
+  it('supports configurable windowDeck ("walkable" | "walled") and shell/artificial overrides idempotently', () => {
+    const custom = ringSpecFromName('side-seven', {
+      ringClass: 'oneill',
+      radiusM: 3260,
+      widthM: 28000,
+      stripCount: 4,
+      windowFraction: 0.4,
+      windowDeck: 'walled',
+      artificialKind: 'mirrors',
+      endcapShape: 'flat',
+    });
+    expect(specProblems(custom.spec)).toEqual([]);
+    expect(custom.spec.circumferenceM).toBe(20480);
+    expect(custom.spec.shell?.stripCount).toBe(4);
+    expect(custom.spec.shell?.windowFraction).toBe(0.4);
+    expect(custom.spec.shell?.windowDeck).toBe('walled');
+    expect(custom.spec.shell?.endcapShape).toBe('flat');
+
+    const replay = ringSpecFromName('side-seven', custom.corrected);
+    expect(replay.spec).toEqual(custom.spec);
+    expect(replay.corrected).toEqual(custom.corrected);
+
+    // Impossible override: forcing open-rim on an enclosed class corrects back to enclosed.
+    const correctedOpen = ringSpecFromName('side-seven', {
+      ringClass: 'oneill',
+      enclosure: 'open-rim',
+      cycleMode: 'steady',
+    });
+    expect(correctedOpen.corrected.enclosure).toBe('enclosed');
+    expect(correctedOpen.spec.shell?.enclosure).toBe('enclosed');
+    expect(ringSpecFromName('side-seven', correctedOpen.corrected).spec).toEqual(
+      correctedOpen.spec,
+    );
+
+    // Parametric enclosure override on an open ring activates mirrors & strips cleanly.
+    const smallCylinder = ringSpecFromName('amber-hollow', {
+      ringClass: 'small',
+      enclosure: 'enclosed',
+      stripCount: 3,
+      windowFraction: 0.5,
+      windowDeck: 'walled',
+      artificialKind: 'linear-strips',
+      cycleMode: 'diurnal',
+    });
+    expect(specProblems(smallCylinder.spec)).toEqual([]);
+    expect(smallCylinder.spec.light.kind).toBe('artificial');
+    if (smallCylinder.spec.light.kind === 'artificial') {
+      expect(smallCylinder.spec.light.artificial.kind).toBe('linear-strips');
+      expect(smallCylinder.spec.light.artificial.cycleMode).toBe('diurnal');
+    }
+    expect(smallCylinder.spec.shell?.windowDeck).toBe('walled');
+  });
+});
+
 describe('sectorSizeM', () => {
   it('throws for a class with no content file', () => {
     const { spec } = ringSpecFromName('amber-hollow');

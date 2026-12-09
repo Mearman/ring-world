@@ -1,10 +1,16 @@
 import type {
   ArtificialLightKind,
+  EnclosureKind,
+  EndcapFeatures,
+  EndcapShape,
   LightKind,
+  LinearStripCycleMode,
+  MacroLayoutKind,
   MaterialId,
   Rgb,
   RingClass,
   StarClass,
+  WindowDeckMode,
 } from '@arcward/core';
 
 /** [min, max], inclusive. */
@@ -52,8 +58,26 @@ export interface RingClassData {
   widthM: Range;
   gravityG: Range;
   rimWallHeightM: Range;
-  /** Edge of a named sector (07), a whole multiple of CIRC_QUANTUM_M. */
+  /** Edge of a named sector (07), a whole multiple of `circQuantumM ?? CIRC_QUANTUM_M`. */
   sectorSizeM: number;
+  /** Optional circumference quantum (default CIRC_QUANTUM_M; 4096 for enclosed cylinders). */
+  circQuantumM?: number;
+  /** Optional atmospheric enclosure (default `'open-rim'`). */
+  enclosure?: EnclosureKind;
+  /** Endcap silhouette when enclosed. */
+  endcapShape?: EndcapShape;
+  /** Endcap structural features when enclosed. */
+  endcapFeatures?: EndcapFeatures;
+  /** Number of alternating land + window strip pairs around the cylinder. */
+  stripCount?: number;
+  /** Fraction of each strip pair that is glazed window, in `[0, 0.7]`. */
+  windowFraction?: number;
+  /** Window strip traversal mode (`'walkable'` or `'walled'`). */
+  windowDeck?: WindowDeckMode;
+  /** Macro axial terrain layout (`'standard'` or `'annular-sea'`). */
+  macroLayout?: MacroLayoutKind;
+  /** Default diurnal profile for `'linear-strips'` lighting. */
+  cycleMode?: LinearStripCycleMode;
   /** Resident terrain tile pool hint by quality. */
   tilePool: { low: number; high: number };
   light: readonly LightOption[];
