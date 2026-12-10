@@ -54,6 +54,8 @@ function buildCommitSha(): string {
 export default defineConfig(({ command }) => ({
   define: {
     'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildId(command)),
+    // `off` in the GitHub Pages build (scripts/build-pages.mjs): there is no collector to send to.
+    'import.meta.env.ARCWARD_TELEMETRY': JSON.stringify(process.env.ARCWARD_TELEMETRY ?? 'on'),
     'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
     'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
   },
