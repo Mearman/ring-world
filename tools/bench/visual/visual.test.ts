@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -23,8 +31,10 @@ import {
   VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS,
   VISUAL_SCREENSHOT_OPTIONS,
   VISUAL_SCREENSHOT_TIMEOUT_MS,
+  VISUAL_SETTLE_BUDGET_MS,
   VISUAL_SOFTWARE_FIRST_FRAME_RETRIES,
   VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+  visualSuiteTimeoutMs,
 } from './runner.ts';
 import { resolveVisualModelAsset, startVisualServer } from './server.ts';
 
@@ -427,6 +437,26 @@ describe('bench visual unit helpers', () => {
   }, 30_000);
 });
 
+/** One scene per committed software baseline: the suite's work, which sets its timeout. */
+const SOFTWARE_BASELINE_COUNT = readdirSync(join(defaultBaselinesDir(), 'software')).filter((f) =>
+  f.endsWith('.png'),
+).length;
+
+describe('visual suite timeout derives from the work', () => {
+  it('scales with the scene count and concurrency instead of a fixed number', () => {
+    const perSceneMs =
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS +
+      VISUAL_SETTLE_BUDGET_MS +
+      VISUAL_SCREENSHOT_TIMEOUT_MS;
+    expect(visualSuiteTimeoutMs('software', 1)).toBe(perSceneMs);
+    // Software runs two scenes at a time: 7 scenes take 4 rounds.
+    expect(visualSuiteTimeoutMs('software', 7)).toBe(4 * perSceneMs);
+    expect(visualSuiteTimeoutMs('software', 7, 7)).toBe(perSceneMs);
+    expect(visualSuiteTimeoutMs('hardware', 2)).toBeLessThan(visualSuiteTimeoutMs('software', 2));
+    expect(visualSuiteTimeoutMs('software', 0)).toBe(perSceneMs);
+  });
+});
+
 describe('reference view software baseline comparison', () => {
   it('matches all baselined low-res software views within tolerance and writes comparison HTML', async (t) => {
     const outDir = mkdtempSync(join(tmpdir(), 'arcward-visual-'));
@@ -462,5 +492,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, 600_000);
+  }, visualSuiteTimeoutMs('software', SOFTWARE_BASELINE_COUNT));
 });
