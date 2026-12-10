@@ -32,6 +32,7 @@ import {
   type UiPresenceBeacon,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { stripBase } from '../base-path.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sectorOf } from '../world.ts';
 import {
@@ -617,7 +618,7 @@ export function attachSkyArchBeacons(
             currentPathname = '';
           }
         }
-        if (currentPathname.startsWith('/w/') && path.startsWith('/r/')) {
+        if (stripBase(currentPathname).startsWith('/w/') && path.startsWith('/r/')) {
           path = `/w/${path.slice(3)}`;
         }
         // Privacy-safe aggregate telemetry only: never log coordinates or tags.
