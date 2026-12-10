@@ -7,8 +7,8 @@ import { getWorldGenerator } from './registry.ts';
 import { topopolisV1Generator } from './topopolis-v1.ts';
 
 function topopolisCtx() {
-  const { spec } = ringSpecFromName('heavens-river', cylinderPresets.islandThree);
-  return ringContext({ ...spec, generator: 'topopolis-v1', ends: 'caps' });
+  const { spec } = ringSpecFromName('heavens-river', cylinderPresets.heavensRiver);
+  return ringContext(spec);
 }
 
 /** Counts the separate stretches of water along one circumferential lane at axial offset `uM`. */
