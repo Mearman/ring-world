@@ -8,7 +8,7 @@ import {
   SHOT_FIRST_FRAME_MIN_MS,
   SHOT_FIRST_FRAME_SOFTWARE_MS,
   SHOT_SETTLE_BASE_MS,
-  SHOT_SETTLE_HARD_CAP_MS,
+  SHOT_SETTLE_MAX_UPLOADS,
   SHOT_SETTLE_PROGRESS_GRACE_MS,
 } from './settle.ts';
 
@@ -62,13 +62,23 @@ describe('createShotSettleTracker (#858)', () => {
     expect(decision.message).toContain('resident=40, queued=12, uploaded=0, totalUploaded=40');
   });
 
-  it('enforces the 240 s hard ceiling even if uploads keep trickling', () => {
+  it('keeps waiting past 240 s while uploads keep progressing and the work stays bounded', () => {
     const tracker = createShotSettleTracker({ fullSettle: false });
-    expect(tracker.ingest(flushRecords(50, 5, 1), SHOT_SETTLE_HARD_CAP_MS - 1_000)).toBe(false);
+    const longMs = 600_000;
+    expect(tracker.ingest(flushRecords(50, 0, 5), longMs - 1_000)).toBe(false);
 
-    const decision = tracker.evaluateTimeout(0, SHOT_SETTLE_HARD_CAP_MS);
+    const decision = tracker.evaluateTimeout(0, longMs);
+    expect(decision.timedOut).toBe(false);
+    expect(decision.retryInMs).toBe(SHOT_SETTLE_PROGRESS_GRACE_MS - 1_000);
+  });
+
+  it('gives up when uploads keep trickling past the work bound', () => {
+    const tracker = createShotSettleTracker({ fullSettle: false });
+    expect(tracker.ingest(flushRecords(50, 5, SHOT_SETTLE_MAX_UPLOADS + 1), 10_000)).toBe(false);
+
+    const decision = tracker.evaluateTimeout(0, 11_000);
     expect(decision.timedOut).toBe(true);
-    expect(decision.message).toContain('240000 ms');
+    expect(decision.message).toContain(`totalUploaded=${SHOT_SETTLE_MAX_UPLOADS + 1}`);
   });
 
   it('respects fullSettle=true by waiting for uploaded===0 even on software adapters', () => {
