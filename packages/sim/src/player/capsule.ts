@@ -9,7 +9,6 @@ import {
   floorMod,
   type Ground,
   MIN_SPIN_AXIS_CLEARANCE_M,
-  normalisePos,
   type RingPos,
   type RotatingFrameAccel,
   rotatingFrameAcceleration,
