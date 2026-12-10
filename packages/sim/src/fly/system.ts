@@ -1,7 +1,7 @@
 import {
   deltaPosS,
-  floorMod,
   effectiveSpinGravityG,
+  floorMod,
   INPUT_BUTTONS,
   type RingPos,
   type RingSpec,
