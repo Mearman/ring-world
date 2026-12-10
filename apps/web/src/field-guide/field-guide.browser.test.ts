@@ -114,7 +114,7 @@ describe('field-guide (Chromium)', () => {
       expect(biomesPanel?.hidden).toBe(false);
       expect(herePanel?.hidden).toBe(true);
       expect(biomesPanel?.querySelector('[data-fg-active-biome="true"]')).not.toBeNull();
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(26);
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(27);
       if (biomesTab) {
         const st = getComputedStyle(biomesTab);
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -158,7 +158,7 @@ describe('field-guide (Chromium)', () => {
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
       expect(biomeCount?.textContent).toBe('26 biome profiles');
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(26);
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(27);
 
       // v3: Live passive M3/M4/M5/M6 discoveries (doc bubbling + window EcologyHudSnapshot) in Here tab.
       document.dispatchEvent(
