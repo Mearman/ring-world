@@ -442,6 +442,8 @@ const SOFTWARE_BASELINE_COUNT = readdirSync(join(defaultBaselinesDir(), 'softwar
   f.endsWith('.png'),
 ).length;
 
+const SOFTWARE_SUITE_TIMEOUT_MS = visualSuiteTimeoutMs('software', SOFTWARE_BASELINE_COUNT);
+
 describe('visual suite timeout derives from the work', () => {
   it('scales with the scene count and concurrency instead of a fixed number', () => {
     const perSceneMs =
@@ -492,5 +494,5 @@ describe('reference view software baseline comparison', () => {
     } finally {
       rmSync(outDir, { recursive: true, force: true });
     }
-  }, visualSuiteTimeoutMs('software', SOFTWARE_BASELINE_COUNT));
+  }, SOFTWARE_SUITE_TIMEOUT_MS);
 });
