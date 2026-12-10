@@ -24,25 +24,31 @@ import type { App } from '../app.ts';
 import { buildFlagHubUrl } from '../flag-hub/url.ts';
 import { appendKeptQueryExtras } from '../instant-class-switch/transform.ts';
 import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { PERF_PROFILER_FLAG } from '../perf-profiler/model.ts';
+import { PERF_HUD_CHANGE_EVENT, type PerfHudChangeDetail } from '../perf-profiler/toggle.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { timeForT } from '../world.ts';
 import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
   countOptionsByCategory,
+  countRingTravelPackEnabled,
   DEFAULT_OPTIONS_PREFERENCES,
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
   isFieldPackFullyEnabled,
+  isRingTravelPackEnabled,
   loadOptionsPreferences,
   OPTION_CATEGORIES,
   OPTION_TOGGLE_CATALOG,
   type OptionCategoryId,
   type OptionsPreferences,
   type OptionToggleDefinition,
+  RING_TRAVEL_PACK_FLAGS,
   resolveEffectiveOptionEnabled,
   resolveGraduatedBootFlags,
   saveOptionsPreferences,
+  setRingTravelPackEnabled,
 } from './preferences.ts';
 
 export const OPTIONS_DRAWER_STYLE_ID = 'aw-options-drawer-style';
@@ -65,6 +71,7 @@ export interface OptionsDrawerController {
   setOpen(open: boolean): void;
   toggleOption(flag: string, enabled?: boolean): boolean;
   toggleFieldPack(enabled?: boolean): boolean;
+  toggleRingTravelPack(enabled?: boolean): boolean;
   selectHabitat(presetId: HabitatPresetId): Promise<boolean>;
   resetDefaults(): void;
   applyReload(): string;
@@ -111,7 +118,7 @@ export const OPTIONS_DRAWER_CSS = `
   position: fixed;
   top: max(14px, env(safe-area-inset-top, 0px));
   left: calc(50% + 172px);
-  z-index: 16;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -235,7 +242,8 @@ dialog.aw-opt-dialog::backdrop {
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
 }
-.aw-opt-tab[aria-selected="true"] .aw-opt-badge {
+.aw-opt-tab[aria-selected="true"] .aw-opt-badge,
+.aw-opt-btn[aria-pressed="true"] .aw-opt-badge {
   background: rgba(248, 250, 252, 0.22);
   color: #f8fafc;
 }
@@ -404,7 +412,8 @@ dialog.aw-opt-dialog::backdrop {
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-opt-tab[aria-selected="true"] .aw-opt-badge {
+  .aw-opt-tab[aria-selected="true"] .aw-opt-badge,
+  .aw-opt-btn[aria-pressed="true"] .aw-opt-badge {
     background: HighlightText;
     color: Highlight;
     border-color: HighlightText;
@@ -683,6 +692,8 @@ export function attachOptionsDrawer(
   let dialogEl: HTMLDialogElement | null = null;
   let searchInputEl: HTMLInputElement | null = null;
   let fieldPackBtnRef: HTMLButtonElement | null = null;
+  let ringTravelPackBtnRef: HTMLButtonElement | null = null;
+  let ringTravelPackBadgeEl: HTMLElement | null = null;
   let listEl: HTMLUListElement | null = null;
   let reloadBannerEl: HTMLElement | null = null;
   let reloadBtnEl: HTMLButtonElement | null = null;
@@ -896,6 +907,48 @@ export function attachOptionsDrawer(
     return nextOn;
   };
 
+  const toggleRingTravelPack = (explicit?: boolean): boolean => {
+    if (stopped) return false;
+    const currentlyAllOn = isRingTravelPackEnabled(prefs, urlRequested, activeFlagsSet);
+    const nextOn = explicit ?? !currentlyAllOn;
+    prefs = setRingTravelPackEnabled(prefs, nextOn);
+    saveOptionsPreferences(prefs, storage);
+
+    let liveCount = 0;
+    for (const flagName of RING_TRAVEL_PACK_FLAGS) {
+      const def = flagMap.get(flagName);
+      if (nextOn) {
+        if (def && typeof def.configure !== 'function') {
+          if (applyLiveFlag(flagName) || liveStops.has(flagName) || activeFlagsSet.has(flagName)) {
+            liveCount += 1;
+          }
+          pendingReloadFlags.delete(flagName);
+        } else if (def && typeof def.configure === 'function') {
+          pendingReloadFlags.add(flagName);
+        } else if (activeFlagsSet.has(flagName)) {
+          liveCount += 1;
+          pendingReloadFlags.delete(flagName);
+        } else {
+          pendingReloadFlags.delete(flagName);
+        }
+      } else if (liveStops.has(flagName)) {
+        stopLiveFlag(flagName);
+        pendingReloadFlags.delete(flagName);
+      } else if (activeFlagsSet.has(flagName)) {
+        pendingReloadFlags.add(flagName);
+      } else {
+        pendingReloadFlags.delete(flagName);
+      }
+    }
+
+    statusText = nextOn
+      ? `Ring Travel Pack enabled (${liveCount}/${RING_TRAVEL_PACK_FLAGS.length} live).`
+      : 'Ring Travel Pack disabled.';
+    obs.event('options.ring-travel-pack', { enabled: nextOn, liveCount });
+    syncUi();
+    return nextOn;
+  };
+
   const applyReload = (): string => {
     const search = win?.location?.search ?? '';
     const nextFlags = buildOptionsReloadFlagList(search, app?.flags ?? [], prefs);
@@ -957,6 +1010,18 @@ export function attachOptionsDrawer(
     if (fieldPackBtnRef) {
       const packOn = isFieldPackFullyEnabled(prefs, urlRequested, activeFlagsSet);
       fieldPackBtnRef.setAttribute('aria-pressed', packOn ? 'true' : 'false');
+    }
+    if (ringTravelPackBtnRef) {
+      const travelOn = isRingTravelPackEnabled(prefs, urlRequested, activeFlagsSet);
+      const travelActive = countRingTravelPackEnabled(prefs, urlRequested, activeFlagsSet);
+      ringTravelPackBtnRef.setAttribute('aria-pressed', travelOn ? 'true' : 'false');
+      ringTravelPackBtnRef.setAttribute(
+        'aria-label',
+        `Ring Travel Pack (All ${RING_TRAVEL_PACK_FLAGS.length}): ${travelActive} of ${RING_TRAVEL_PACK_FLAGS.length} enabled`,
+      );
+      if (ringTravelPackBadgeEl) {
+        ringTravelPackBadgeEl.textContent = `${travelActive}/${RING_TRAVEL_PACK_FLAGS.length}`;
+      }
     }
     for (const [id, btn] of habitatButtons) {
       btn.setAttribute('aria-pressed', id === currentHabitat ? 'true' : 'false');
@@ -1146,6 +1211,26 @@ export function attachOptionsDrawer(
     fieldPackBtn.addEventListener('click', onFieldPackClick);
     removers.push(() => fieldPackBtn.removeEventListener('click', onFieldPackClick));
     fieldPackBtnRef = fieldPackBtn;
+    const ringTravelPackBtn = doc.createElement('button');
+    ringTravelPackBtn.type = 'button';
+    ringTravelPackBtn.className = 'aw-opt-btn';
+    ringTravelPackBtn.dataset.role = 'ring-travel-pack-toggle';
+    ringTravelPackBtn.setAttribute('aria-pressed', 'false');
+    const ringTravelPackLabel = doc.createElement('span');
+    ringTravelPackLabel.textContent = `Ring Travel Pack (All ${RING_TRAVEL_PACK_FLAGS.length})`;
+    const ringTravelPackBadge = doc.createElement('span');
+    ringTravelPackBadge.className = 'aw-opt-badge';
+    ringTravelPackBadge.dataset.role = 'ring-travel-pack-count';
+    ringTravelPackBadge.textContent = `0/${RING_TRAVEL_PACK_FLAGS.length}`;
+    ringTravelPackBtn.appendChild(ringTravelPackLabel);
+    ringTravelPackBtn.appendChild(ringTravelPackBadge);
+    const onRingTravelPackClick = () => {
+      toggleRingTravelPack();
+    };
+    ringTravelPackBtn.addEventListener('click', onRingTravelPackClick);
+    removers.push(() => ringTravelPackBtn.removeEventListener('click', onRingTravelPackClick));
+    ringTravelPackBtnRef = ringTravelPackBtn;
+    ringTravelPackBadgeEl = ringTravelPackBadge;
     const resetBtn = doc.createElement('button');
     resetBtn.type = 'button';
     resetBtn.className = 'aw-opt-btn';
@@ -1163,6 +1248,7 @@ export function attachOptionsDrawer(
     closeBtn.addEventListener('click', onCloseBtnClick);
     removers.push(() => closeBtn.removeEventListener('click', onCloseBtnClick));
     headActions.appendChild(fieldPackBtn);
+    headActions.appendChild(ringTravelPackBtn);
     headActions.appendChild(resetBtn);
     headActions.appendChild(closeBtn);
     head.appendChild(heading);
@@ -1588,6 +1674,22 @@ export function attachOptionsDrawer(
       doc.removeEventListener(HABITAT_SELECT_EVENT, onHabitatSelect as EventListener),
     );
 
+    // FPS counter hidden from another control (⚙ Options chip, Alt+Shift+O): clear the
+    // Drawer's saved "FPS & Perf HUD" override too, so it does not come back next boot (#4741).
+    const onPerfHudChange = (ev: Event) => {
+      if (stopped) return;
+      const detail = (ev as CustomEvent<Partial<PerfHudChangeDetail> | null>)?.detail;
+      if (detail?.active !== false || detail.source === 'flag') return;
+      if (
+        resolveEffectiveOptionEnabled(PERF_PROFILER_FLAG, prefs, urlRequested, activeFlagsSet) ||
+        prefs.flagOverrides[PERF_PROFILER_FLAG] === true
+      ) {
+        toggleOption(PERF_PROFILER_FLAG, false);
+      }
+    };
+    doc.addEventListener(PERF_HUD_CHANGE_EVENT, onPerfHudChange);
+    removers.push(() => doc.removeEventListener(PERF_HUD_CHANGE_EVENT, onPerfHudChange));
+
     syncUi();
   }
 
@@ -1613,6 +1715,7 @@ export function attachOptionsDrawer(
     setOpen,
     toggleOption,
     toggleFieldPack,
+    toggleRingTravelPack,
     selectHabitat,
     resetDefaults,
     applyReload,
@@ -1633,6 +1736,8 @@ export function attachOptionsDrawer(
       triggerBtn = null;
       dialogEl = null;
       fieldPackBtnRef = null;
+      ringTravelPackBtnRef = null;
+      ringTravelPackBadgeEl = null;
       tabBadgeEls.clear();
     },
   };

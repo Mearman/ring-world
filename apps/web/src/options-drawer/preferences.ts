@@ -112,6 +112,16 @@ export const FIELD_EXPLORATION_PACK_FLAGS: readonly string[] = Object.freeze([
   'ambient-mixer',
 ]);
 
+/** All 6 Ring-Native Travel Mechanics (`#173`), toggled together or individually. */
+export const RING_TRAVEL_PACK_FLAGS = Object.freeze([
+  'chord-drive',
+  'coriolis-hops',
+  'rim-ascender',
+  'ring-thermals',
+  'hydro-skimmer',
+  'craft',
+] as const);
+
 const WAVE1_CORE_SET = new Set<string>(WAVE1_GRADUATED_CORE_FLAGS);
 const GRADUATED_CORE_SET = new Set<string>(GRADUATED_CORE_FLAGS);
 
@@ -165,7 +175,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'World Lab (24+ Biomes)',
         description: 'Switch terrain generators, ring scales, sun phases & cylinder bands live.',
         category: 'world-visuals',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: 'Alt+Shift+L',
       },
@@ -196,7 +206,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         description:
           'Ring-wide explorer beacons, sky-arch constellations & opt-in privacy controls.',
         category: 'world-visuals',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: 'U',
       },
@@ -291,6 +301,50 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         applyMode: 'live',
         shortcut: 'L',
       },
+      // Ring-Native Travel Mechanics (#173)
+      {
+        id: 'chord-drive',
+        flag: 'chord-drive',
+        label: 'Sub-Orbital Chord Drive',
+        description:
+          'Ballistic high-altitude chord targeting & pulse launch above the atmospheric slab.',
+        category: 'craft-exploration',
+        defaultOn: true,
+        applyMode: 'live',
+        shortcut: 'G / H',
+      },
+      {
+        id: 'coriolis-hops',
+        flag: 'coriolis-hops',
+        label: 'Coriolis Hops & Effective Gravity',
+        description:
+          'Rotating-frame hop preview, spinward/anti-spinward drift & effective-gravity gauge.',
+        category: 'craft-exploration',
+        defaultOn: true,
+        applyMode: 'live',
+        shortcut: 'Alt+Shift+\\',
+      },
+      {
+        id: 'rim-ascender',
+        flag: 'rim-ascender',
+        label: 'Rim-Wall Ascender & Sky-Track',
+        description:
+          'Rim-wall barometric climb, vacuum sky-track cruise & controlled re-entry telemetry.',
+        category: 'craft-exploration',
+        defaultOn: true,
+        applyMode: 'live',
+        shortcut: "Alt+Shift+'",
+      },
+      {
+        id: 'hydro-skimmer',
+        flag: 'hydro-skimmer',
+        label: 'River Hydro-Skimmer & Cascade',
+        description: 'Hydrofoil river skimming, current boost & rim-cascade launch telemetry.',
+        category: 'craft-exploration',
+        defaultOn: true,
+        applyMode: 'live',
+        shortcut: 'Alt+Shift+Home',
+      },
       {
         id: 'field-journal',
         flag: 'field-journal',
@@ -365,7 +419,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Photo & Timelapse Studio',
         description: 'Solar fraction scrubber, rule-of-thirds framing & postcard PNG capture.',
         category: 'craft-exploration',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: 'Shift+P',
       },
@@ -517,7 +571,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Adaptive Audio Director',
         description: 'Mood-aware harmonic swell & spatial mix automation during exploration.',
         category: 'audio-captions',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
       },
       {
@@ -537,7 +591,7 @@ export const OPTION_TOGGLE_CATALOG: readonly OptionToggleDefinition[] = Object.f
         label: 'Soundscape Stem Mixer',
         description: 'Visual per-stem level meters & live acoustic environment inspection.',
         category: 'audio-captions',
-        defaultOn: false,
+        defaultOn: true,
         applyMode: 'live',
         shortcut: 'Alt+Shift+4',
       },
@@ -670,10 +724,44 @@ export function loadOptionsPreferences(
   }
 }
 
-/** Writes normalized preferences safely to storage. Returns false if storage rejects. */
+/** Keys the Drawer owns inside the shared `arcward.options.v1` object. */
+const DRAWER_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
+  'version',
+  'flagOverrides',
+  'audioMuted',
+]);
+/** Same cap as the ⚙ Options panel uses for this key; larger blobs are treated as corrupt. */
+const MAX_SHARED_OPTIONS_BYTES = 16 * 1024;
+
+/**
+ * Keys other writers keep in `arcward.options.v1` (the ⚙ Options panel stores quality, UI
+ * scale, FPS counter and audio there). Read back so a Drawer save never erases them (#4741).
+ */
+function readForeignOptionKeys(target: Partial<Pick<Storage, 'getItem'>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof target.getItem !== 'function') return out;
+  try {
+    const raw = target.getItem(OPTIONS_STORAGE_KEY);
+    if (!raw || raw.length > MAX_SHARED_OPTIONS_BYTES) return out;
+    const prev: unknown = JSON.parse(raw);
+    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return out;
+    for (const [key, value] of Object.entries(prev as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(key) || DRAWER_PREFERENCE_KEYS.has(key)) continue;
+      out[key] = value;
+    }
+  } catch {
+    // Corrupt shared data: drop it and write the Drawer's own keys only.
+  }
+  return out;
+}
+
+/**
+ * Writes normalized preferences safely to storage, keeping keys owned by the ⚙ Options panel.
+ * Returns false if storage rejects.
+ */
 export function saveOptionsPreferences(
   prefs: OptionsPreferences,
-  storage?: Pick<Storage, 'setItem'> | null,
+  storage?: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>) | null,
 ): boolean {
   let target = storage;
   if (target === undefined) {
@@ -685,7 +773,8 @@ export function saveOptionsPreferences(
   }
   if (!target || typeof target.setItem !== 'function') return false;
   try {
-    target.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(normalizeOptionsPreferences(prefs)));
+    const merged = Object.assign(readForeignOptionKeys(target), normalizeOptionsPreferences(prefs));
+    target.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(merged));
     return true;
   } catch {
     return false;
@@ -872,6 +961,48 @@ export function isFieldPackFullyEnabled(
     }
   }
   return true;
+}
+
+/** Returns updated preferences with all 6 `#173` Ring-Native Travel Mechanics toggled. */
+export function setRingTravelPackEnabled(
+  prefs: OptionsPreferences,
+  enabled = true,
+): OptionsPreferences {
+  const nextOverrides: Record<string, boolean> = { ...prefs.flagOverrides };
+  for (const flag of RING_TRAVEL_PACK_FLAGS) {
+    nextOverrides[flag] = enabled;
+  }
+  return normalizeOptionsPreferences({
+    ...prefs,
+    flagOverrides: nextOverrides,
+  });
+}
+
+/** Counts how many of the 6 `#173` Ring-Native Travel Mechanics are effectively enabled. */
+export function countRingTravelPackEnabled(
+  prefs: OptionsPreferences,
+  urlRequested: ReadonlySet<string>,
+  activeAppFlags: ReadonlySet<string>,
+): number {
+  let count = 0;
+  for (const flag of RING_TRAVEL_PACK_FLAGS) {
+    if (resolveEffectiveOptionEnabled(flag, prefs, urlRequested, activeAppFlags)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** True when all 6 `#173` Ring-Native Travel Mechanics are effectively enabled. */
+export function isRingTravelPackEnabled(
+  prefs: OptionsPreferences,
+  urlRequested: ReadonlySet<string>,
+  activeAppFlags: ReadonlySet<string>,
+): boolean {
+  return (
+    countRingTravelPackEnabled(prefs, urlRequested, activeAppFlags) ===
+    RING_TRAVEL_PACK_FLAGS.length
+  );
 }
 
 /**

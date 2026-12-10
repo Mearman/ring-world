@@ -8,11 +8,10 @@
 export type GeneratorParents = Readonly<Record<string, string>>;
 
 /**
- * Registering a derived generator adds its entry here; every map then serves it from its parent.
+ * A change that registers a derived generator adds its entry here, for example
+ * `'topopolis-v1': 'oneill-habitat-v1'`; every map then serves it from its parent.
  */
-export const GENERATOR_PARENTS: GeneratorParents = Object.freeze({
-  'topopolis-v1': 'oneill-habitat-v1',
-});
+export const GENERATOR_PARENTS: GeneratorParents = Object.freeze({});
 
 /** The generator `id` inherits from, or `undefined` for a root generator (prototype-safe). */
 export function generatorParent(
@@ -110,30 +109,4 @@ export function lineageValues<T extends object>(
     if (entry !== undefined) out.push(entry);
   }
   return out;
-}
-
-/**
- * `map` plus an entry for each derived generator in `deltas`: its nearest ancestor's entry in
- * `map` with the delta's fields overridden and `idField` set to the derived id. For maps of display
- * text, where a derived generator differs from its parent in only a few fields. Throws a
- * `RangeError` when a derived generator has no ancestor entry in `map`.
- */
-export function withDerived<T extends object>(
-  map: Readonly<Record<string, T>>,
-  idField: keyof T & string,
-  deltas: Readonly<Record<string, Partial<T>>>,
-  parents: GeneratorParents = GENERATOR_PARENTS,
-): Readonly<Record<string, T>> {
-  const out: Record<string, T> = { ...map };
-  for (const [child, delta] of Object.entries(deltas)) {
-    const ancestor = generatorLineage(child, parents)
-      .slice(1)
-      .find((g) => Object.hasOwn(map, g));
-    if (ancestor === undefined) {
-      throw new RangeError(`withDerived: "${child}" has no ancestor entry in the map`);
-    }
-    // The spread of a T and a Partial<T> is a T once the id field is set; TS cannot see that.
-    out[child] = Object.freeze({ ...map[ancestor], ...delta, [idField]: child }) as T;
-  }
-  return Object.freeze(out);
 }
