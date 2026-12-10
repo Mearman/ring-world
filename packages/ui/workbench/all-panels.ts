@@ -27,11 +27,15 @@ import {
   type FieldJournalPanelDetail,
   FLIGHT_OVERDRIVE_EVENT,
   type FlightOverdriveHudDetail,
+  HYDRO_SKIMMER_EVENT,
+  type HydroSkimmerHudDetail,
   mountUi,
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
   type PhysicalArtifactsPanelDetail,
+  RIM_ASCENDER_EVENT,
   RING_THERMALS_EVENT,
+  type RimAscenderHudDetail,
   type RingThermalsHudDetail,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
@@ -109,7 +113,9 @@ export type ExtendedPanelId =
   | 'echo-stones'
   | 'field-journal'
   | 'flight-overdrive'
+  | 'hydro-skimmer'
   | 'presence'
+  | 'rim-ascender'
   | 'survey-callouts'
   | 'thermals'
   | 'tool-dock'
@@ -179,10 +185,22 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: FLIGHT_OVERDRIVE_EVENT,
   },
   {
+    id: 'hydro-skimmer',
+    label: 'Hydro Skimmer',
+    kind: 'inline',
+    eventName: HYDRO_SKIMMER_EVENT,
+  },
+  {
     id: 'presence',
     label: 'Presence',
     kind: 'inline',
     eventName: SKY_ARCH_BEACONS_EVENT,
+  },
+  {
+    id: 'rim-ascender',
+    label: 'Rim Ascender',
+    kind: 'inline',
+    eventName: RIM_ASCENDER_EVENT,
   },
   {
     id: 'survey-callouts',
@@ -237,7 +255,9 @@ export interface ExtendedPanelPayloads {
   readonly echoStones: EchoStonesPanelDetail;
   readonly fieldJournal: FieldJournalPanelDetail;
   readonly flightOverdrive: FlightOverdriveHudDetail;
+  readonly hydroSkimmer: HydroSkimmerHudDetail;
   readonly presence: SkyArchBeaconsPanelDetail;
+  readonly rimAscender: RimAscenderHudDetail;
   readonly surveyCallouts: SurveyCalloutsDetail;
   readonly thermals: RingThermalsHudDetail;
   readonly toolDock: ToolDockDetail;
@@ -504,6 +524,23 @@ export function createExtendedPanelPayloads(
       comboTimerFrac: 0.74,
       lastComboEvent: 'boost-gate',
     },
+    hydroSkimmer: {
+      active: true,
+      groundSpeedMps: 24.5,
+      waterRelativeSpeedMps: 20.3,
+      currentSpeedMps: 4.2,
+      foilTakeoffSpeedMps: 7.4,
+      cavitationSpeedMps: 38.0,
+      foilFraction: 0.96,
+      foilDragDropRatio: 0.18,
+      rideHeightM: 0.92,
+      waveHeightM: 0.24,
+      gRatio: 0.82,
+      coriolisBankG: 0.14,
+      cascadeUpdraftMps: 6.5,
+      gliderHandoffReady: true,
+      direction: 'anti-spin',
+    },
     presence: {
       active: true,
       overlayVisible: true,
@@ -537,6 +574,22 @@ export function createExtendedPanelPayloads(
           canJump: true,
         },
       ],
+    },
+    rimAscender: {
+      active: true,
+      phase: 'vacuum-cruise',
+      altitudeM: 44_200,
+      rimWallHeightM: 60_000,
+      cabinPressurizationAltitudeM: 3_660,
+      vacuumEntryAltitudeM: 39_140,
+      densityRatio: 0.004,
+      skyTrackSpeedMps: 2_400,
+      comfortG: 0.92,
+      coriolisGuidewayG: 0.14,
+      vacuumSavingsPercent: 94.4,
+      rimSide: 'north',
+      direction: 'anti-spin',
+      tripProgress: 0.52,
     },
     surveyCallouts: {
       enabled: true,
@@ -777,7 +830,9 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'echo-stones': () => dispatch(ECHO_STONES_EVENT, { ...ext.echoStones }),
       'field-journal': () => dispatch(FIELD_JOURNAL_EVENT, { ...ext.fieldJournal }),
       'flight-overdrive': () => dispatch(FLIGHT_OVERDRIVE_EVENT, { ...ext.flightOverdrive }),
+      'hydro-skimmer': () => dispatch(HYDRO_SKIMMER_EVENT, { ...ext.hydroSkimmer }),
       presence: () => dispatch(SKY_ARCH_BEACONS_EVENT, { ...ext.presence }),
+      'rim-ascender': () => dispatch(RIM_ASCENDER_EVENT, { ...ext.rimAscender }),
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
       thermals: () => dispatch(RING_THERMALS_EVENT, { ...ext.thermals }),
       'tool-dock': () => dispatch(TOOL_DOCK_EVENT, { ...ext.toolDock }),
