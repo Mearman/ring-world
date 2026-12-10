@@ -23,6 +23,7 @@ import {
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import { createCylinderGenerator } from './cylinder-generator.ts';
 import type { WorldGenerator } from './types.ts';
+import { wrapBaseTileS0 } from './wasm/runtime.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
