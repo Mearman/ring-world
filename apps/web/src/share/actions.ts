@@ -7,10 +7,10 @@
 //      exact current `(sector, x, y, t, look)`, updates the URL in place, lazily activates `/w/`
 //      shared-world & live-presence sync so friends spawn right beside you, and invokes Web Share
 //      + clipboard copy (with clean fallback when clipboard refuses).
-import { formatAddress } from '@arcward/address';
 import type { WorldAddress } from '@arcward/core';
 import type { ShareLiveLocationResult, ShareScreenshotResult } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import {
   composePostcardBlob,
   formatPostcardCaption,
@@ -149,7 +149,7 @@ export function buildLiveLocationLink(
     shared: true,
     flags: mergedFlags,
   };
-  const path = formatAddress(liveAddress);
+  const path = addressPath(liveAddress);
   const url = new URL(path, resolveOrigin(origin)).href;
   return { path, url, liveAddress };
 }
@@ -279,7 +279,7 @@ export async function captureAndShareScreenshot(
 ): Promise<ShareScreenshotResult> {
   const origin = resolveOrigin(deps.origin);
   const currentAddress = resolveLiveAddress(app, address);
-  const url = new URL(formatAddress(currentAddress), origin).href;
+  const url = new URL(addressPath(currentAddress), origin).href;
   const nav =
     deps.navigator ??
     (typeof navigator !== 'undefined' ? (navigator as unknown as ShareNavigatorLike) : undefined);
