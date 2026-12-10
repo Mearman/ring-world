@@ -43,7 +43,7 @@ function sampleRing(lightKind: 'orbital' | 'artificial' = 'artificial'): RingSpe
         ? { kind: 'orbital', orbit: { tiltRad: 0.25, dayLengthS: rotS, phase: 0.4 } }
         : {
             kind: 'artificial',
-            artificial: { kind: 'mirrors', dayLengthS: 86_400, phase: 0, condition: 1 },
+            artificial: { kind: 'axis-line', dayLengthS: 86_400, phase: 0, condition: 1 },
           },
     oceanFraction: 0.2,
     atmosphere: { density: 1, tintRGB: [0.45, 0.7, 1], haze: 0.2 },
