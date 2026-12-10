@@ -242,6 +242,14 @@ const panel: Panel = {
     const title = h('div', { class: 'aw-title' });
     const selectId = uid('class');
     const select = h('select', { id: selectId, class: 'aw-grow' });
+    const habitatSelectId = uid('habitat');
+    const habitatSelect = h('select', { id: habitatSelectId, class: 'aw-grow' });
+    const habitatRow = h(
+      'div',
+      { class: 'aw-row', style: 'flex-wrap:wrap', 'data-role': 'habitat-row' },
+      h('label', { for: habitatSelectId }, 'Habitat'),
+      habitatSelect,
+    );
     const newWorld = h('button', { type: 'button' }, 'New world');
     const keepViewId = uid('keep-view');
     const keepViewInput = h('input', {
@@ -514,6 +522,7 @@ const panel: Panel = {
         newWorld,
         tourBtn,
       ),
+      habitatRow,
       keepViewRow,
       dl,
       orreryBox,
@@ -665,6 +674,53 @@ const panel: Panel = {
     };
 
     fillOptions();
+
+    // The closed-cylinder habitats, when the host offers them: a second selector beside the class.
+    const habitatChoices = (): Array<{ id: string; name: string }> => {
+      const out: Array<{ id: string; name: string }> = [];
+      const list = own(api.habitats, 'choices');
+      if (!Array.isArray(list)) return out;
+      for (let i = 0; i < list.length && out.length < MAX_RING_PICKER_PRESETS; i++) {
+        if (!Object.hasOwn(list, i)) continue;
+        const id = own(list[i], 'id');
+        const name = own(list[i], 'name');
+        if (typeof id === 'string' && id.length > 0 && typeof name === 'string') {
+          out.push({ id, name });
+        }
+      }
+      return out;
+    };
+    const habitats = habitatChoices();
+    habitatRow.hidden = habitats.length === 0;
+    habitatSelect.replaceChildren(...habitats.map((c) => h('option', { value: c.id }, c.name)));
+    const syncHabitat = () => {
+      if (habitats.length === 0) return;
+      try {
+        const now = api.habitats?.current();
+        if (typeof now === 'string' && habitats.some((c) => c.id === now)) {
+          habitatSelect.value = now;
+        }
+      } catch {
+        // ignore host habitat read failures
+      }
+    };
+    habitatSelect.addEventListener('focus', () => {
+      if (destroyed) return;
+      try {
+        api.releaseGameInput?.();
+      } catch {
+        // ignore game input release failures
+      }
+    });
+    habitatSelect.addEventListener('change', () => {
+      if (destroyed) return;
+      try {
+        api.habitats?.select(habitatSelect.value);
+      } catch {
+        // ignore host habitat switch failures
+      }
+    });
+    syncHabitat();
     // Avoid redundant `exitPointerLock()` when `mountUi` focuses the select after `KeyM`/`KeyR`.
     select.addEventListener('focus', () => {
       if (destroyed) return;
@@ -727,6 +783,7 @@ const panel: Panel = {
           setText(header.summary, r.name);
           if (![...select.options].some((o) => o.value === r.ringClass)) fillOptions();
           if (select.value !== r.ringClass) select.value = r.ringClass;
+          syncHabitat();
           setText(facts.radius, formatLength(r.radiusM));
           setText(facts.width, formatLength(r.widthM));
           setText(facts.day, formatDuration(r.dayLengthS));
