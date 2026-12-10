@@ -84,7 +84,9 @@ describe('oneill-habitat-v1 after the shared cylinder factory', () => {
     const tile = oneillHabitatV1Generator.generateTile(ctx, { level: 0, ts: 3, tu: 0 });
     const g = oneillHabitatV1Generator;
     const sample = g.sampleCoarse(ctx, 0.2, 0.1);
-    expect(sample.heightM).toBe(g.heightAt(ctx, 0, 0.2 * ctx.spec.circumferenceM, 0.1 * ctx.halfWidthM, 3));
+    const sM = 0.2 * ctx.spec.circumferenceM;
+    const uM = 0.1 * ctx.halfWidthM;
+    expect(sample.heightM).toBe(g.heightAt(ctx, 0, sM, uM, 3));
     expect(tile.heights.every(Number.isFinite)).toBe(true);
     expect(g.generateOverview(ctx, 8, 4).heights).toHaveLength(32);
   });
