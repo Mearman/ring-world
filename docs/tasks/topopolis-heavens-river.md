@@ -9,7 +9,7 @@ owns:
   - packages/worldgen/src/water/carve/**
   - packages/content/src/ring-classes/**
   - apps/web/src/flags/topopolis.ts
-depends_on: [contract-topopolis]
+depends_on: []
 critical_path: false
 size: L
 design: [01-physics-and-scale.md, 03-procedural-generation.md, 36-oneill-cylinders.md]
@@ -21,7 +21,7 @@ Add a Heaven's River class: a very long, narrow closed habitat (a topopolis) who
 
 ## Consumes
 
-- `contract-topopolis`: an additive `@arcward/core` change adding the class and its proportions, in its own `contract` pull request.
+- No `packages/core` change: `WorldGeneratorId` and `RingClass` are open strings, so the class is a content file (`@arcward/content` `ring-classes/topopolis.json`) and the generator id `topopolis-v1` is registered in `@arcward/worldgen`. If a `KnownWorldGenerator` entry is wanted for documentation, that is a one-line additive `contract` pull request on its own.
 - The closed-end model from section 36 (`ends: 'caps'`), reused for the end barriers.
 
 ## Produces
@@ -31,9 +31,9 @@ Add a Heaven's River class: a very long, narrow closed habitat (a topopolis) who
 
 ## Steps
 
-1. Contract pull request first.
+1. Content entry and generator registration, following how `oneill-habitat-v1` is registered.
 2. Tests first: the rivers never cross, stay inside the walls, and are deterministic for a given seed; ring classes other than this one produce bit-for-bit the same terrain.
-3. Terrain and carve layers, then the content entry, then the flag.
+3. Terrain and carve layers behind the generator id, then the flag.
 
 ## Definition of done
 
