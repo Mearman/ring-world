@@ -489,3 +489,5 @@ fn fs() -> @location(0) vec4<f32> {
     expect(seenValues[3]).toEqual([...ART_DIAL_DEFAULTS]);
   });
 });
+
+// Comparison run for the render browser tests on upstream main.
