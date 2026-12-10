@@ -4,36 +4,73 @@ import {
   generatorLineage,
   generatorParent,
   hasByLineage,
+  lineageKeys,
+  lineageValues,
   resolveByLineage,
+  withDerived,
 } from './lineage.ts';
 import { getWorldGenerator } from './registry.ts';
 
+const parents = Object.freeze({ 'child-v1': 'root-v1', 'grandchild-v1': 'child-v1' });
+
 describe('generator lineage', () => {
-  it('names the topopolis as a habitat descendant and every parent as a registered generator', () => {
-    expect(generatorParent('topopolis-v1')).toBe('oneill-habitat-v1');
-    expect(generatorParent('oneill-habitat-v1')).toBeUndefined();
-    expect(generatorParent('toString')).toBeUndefined();
-    expect(generatorLineage('topopolis-v1')).toEqual(['topopolis-v1', 'oneill-habitat-v1']);
+  it('walks a lineage nearest first, is prototype-safe and stops on a cycle', () => {
+    expect(generatorParent('child-v1', parents)).toBe('root-v1');
+    expect(generatorParent('root-v1', parents)).toBeUndefined();
+    expect(generatorParent('toString', parents)).toBeUndefined();
+    expect(generatorLineage('grandchild-v1', parents)).toEqual([
+      'grandchild-v1',
+      'child-v1',
+      'root-v1',
+    ]);
+    expect(generatorLineage('a', { a: 'b', b: 'a' })).toEqual(['a', 'b']);
+  });
+
+  it('adds a derived entry as its ancestor entry with only the delta changed', () => {
+    interface Entry {
+      id: string;
+      label: string;
+      tier: number;
+    }
+    const root: Entry = Object.freeze({ id: 'root-v1', label: 'Root', tier: 2 });
+    const map: Readonly<Record<string, Entry>> = Object.freeze({ 'root-v1': root });
+    const out = withDerived(map, 'id', { 'grandchild-v1': { label: 'Grand' } }, parents);
+    expect(out['grandchild-v1']).toEqual({ id: 'grandchild-v1', label: 'Grand', tier: 2 });
+    expect(out['root-v1']).toBe(root);
+    expect(Object.isFrozen(out)).toBe(true);
+    expect(() => withDerived(map, 'id', { 'other-v1': {} }, parents)).toThrow(RangeError);
+  });
+
+  it('names only registered generators in the shipped lineage', () => {
     for (const [child, parent] of Object.entries(GENERATOR_PARENTS)) {
       expect(getWorldGenerator(child), child).toBeDefined();
       expect(getWorldGenerator(parent), parent).toBeDefined();
     }
   });
 
-  it('resolves a derived generator to its parent entry re-tagged, and keeps its own entry', () => {
-    const map = Object.freeze({
-      'oneill-habitat-v1': Object.freeze({ generatorId: 'oneill-habitat-v1', scale: 2 }),
-      'topopolis-v1': Object.freeze({ generatorId: 'topopolis-v1', scale: 5 }),
+  it('resolves a derived generator to its nearest ancestor entry re-tagged, keeping its own entry', () => {
+    const own = Object.freeze({ generatorId: 'child-v1', scale: 5 });
+    const rootOnly = Object.freeze({
+      'root-v1': Object.freeze({ generatorId: 'root-v1', scale: 2 }),
     });
-    const parentOnly = Object.freeze({
-      'oneill-habitat-v1': Object.freeze({ generatorId: 'oneill-habitat-v1', scale: 2 }),
-    });
-    expect(resolveByLineage(map, 'topopolis-v1', 'generatorId')?.scale).toBe(5);
-    const inherited = resolveByLineage(parentOnly, 'topopolis-v1', 'generatorId');
-    expect(inherited).toEqual({ generatorId: 'topopolis-v1', scale: 2 });
-    expect(resolveByLineage(parentOnly, 'topopolis-v1', 'generatorId')).toBe(inherited);
-    expect(resolveByLineage(parentOnly, 'karst-towers-v1', 'generatorId')).toBeUndefined();
-    expect(hasByLineage(parentOnly, 'topopolis-v1')).toBe(true);
-    expect(hasByLineage(parentOnly, 'karst-towers-v1')).toBe(false);
+    const withOwn = Object.freeze({ 'root-v1': rootOnly['root-v1'], 'child-v1': own });
+    expect(resolveByLineage(withOwn, 'child-v1', 'generatorId', parents)).toBe(own);
+    const inherited = resolveByLineage(rootOnly, 'grandchild-v1', 'generatorId', parents);
+    expect(inherited).toEqual({ generatorId: 'grandchild-v1', scale: 2 });
+    expect(resolveByLineage(rootOnly, 'grandchild-v1', 'generatorId', parents)).toBe(inherited);
+    expect(resolveByLineage(rootOnly, 'other-v1', 'generatorId', parents)).toBeUndefined();
+    expect(hasByLineage(rootOnly, 'grandchild-v1', parents)).toBe(true);
+    expect(hasByLineage(rootOnly, 'other-v1', parents)).toBe(false);
+  });
+
+  it('lists derived generators beside the map keys, each with its inherited entry', () => {
+    const rootOnly = Object.freeze({ 'root-v1': Object.freeze({ generatorId: 'root-v1' }) });
+    expect(lineageKeys(rootOnly, parents).sort()).toEqual(['child-v1', 'grandchild-v1', 'root-v1']);
+    expect(
+      lineageValues(rootOnly, 'generatorId', parents)
+        .map((e) => e.generatorId)
+        .sort(),
+    ).toEqual(['child-v1', 'grandchild-v1', 'root-v1']);
+    expect(lineageKeys(rootOnly)).toEqual(['root-v1']);
   });
 });
