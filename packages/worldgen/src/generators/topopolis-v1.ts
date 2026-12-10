@@ -134,9 +134,7 @@ function topopolisGenerateTile(ctx: RingContext, key: TileKey): TileData {
   }
   const step = 1 << level;
   const octaves = octavesForLevel(level);
-  // Wrap `ts` only when the circumference holds a whole number of coarse tiles at this level.
-  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
-  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseSM = wrapBaseTileS0(ts, step, ctx.tilesAround0) * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 
   const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
