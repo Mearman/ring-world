@@ -269,7 +269,7 @@ describe('ring-picker/panel (#1908)', () => {
     };
 
     const without = mount(base);
-    expect(without.el.querySelector('[data-role="habitat-row"]')?.hidden).toBe(true);
+    expect(without.el.querySelector('[data-role="habitat-row"]')).toBeNull();
     without.inst.destroy?.();
 
     const picked: string[] = [];
