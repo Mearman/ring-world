@@ -4,8 +4,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachFlagHub, shouldIgnoreFlagHubHotkey } from './boot.ts';
+import { attachFlagHub, isFlagHubCleanViewActive, shouldIgnoreFlagHubHotkey } from './boot.ts';
 import { WEB_FLAG_HUB_CONTROLS, WEB_FLAG_HUB_ENTRIES, WEB_FLAG_HUB_PRESETS } from './presets.ts';
+import { FLAG_HUB_SEARCH_CSS } from './search.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -440,6 +441,14 @@ describe('flag-hub/boot (#1413)', () => {
     };
     expect(shouldIgnoreFlagHubHotkey(mkKey(), ariaModalDoc as unknown as Document)).toBe(true);
 
+    // v3: body.aw-clean suppresses Shift+F cleanly.
+    const bodyCleanDoc = {
+      ...env.doc,
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    expect(isFlagHubCleanViewActive(bodyCleanDoc)).toBe(true);
+    expect(shouldIgnoreFlagHubHotkey(mkKey(), bodyCleanDoc)).toBe(true);
+
     const ctrl = attachFlagHub(app, {
       doc: env.doc as unknown as Document,
       win: env.win as unknown as Window,
@@ -450,5 +459,20 @@ describe('flag-hub/boot (#1413)', () => {
     expect(detail.presets).toEqual(WEB_FLAG_HUB_PRESETS);
     expect(detail.controls).toEqual(WEB_FLAG_HUB_CONTROLS);
     ctrl.stop();
+  });
+
+  it('pins matching (0,3,2) forced-colors :hover/:focus-visible ButtonFace rules in FLAG_HUB_SEARCH_CSS (#3061)', () => {
+    const fcIdx = FLAG_HUB_SEARCH_CSS.indexOf('@media (forced-colors: active)');
+    expect(fcIdx).toBeGreaterThan(-1);
+    const fcBlock = FLAG_HUB_SEARCH_CSS.slice(fcIdx);
+    expect(fcBlock).toContain('dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:hover');
+    expect(fcBlock).toContain(
+      'dialog.aw-flaghub-dialog button.aw-flaghub-search-clear:focus-visible',
+    );
+    expect(fcBlock).toContain('dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:hover');
+    expect(fcBlock).toContain('dialog.aw-flaghub-dialog button.aw-flaghub-copy-url:focus-visible');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('color: ButtonText;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

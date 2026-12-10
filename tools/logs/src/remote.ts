@@ -1,6 +1,8 @@
 // `pnpm logs --remote`: the same commands, read from the admin API of the deployed
 // Worker (apps/collector/src/routes/admin-api.ts) instead of a local database. The API
 // returns rows in the shapes of queries.ts, so the same formatters print them.
+import { filterActivityReport, formatActivityReport, parseActivityReport } from './activity.ts';
+import { formatActivityMarkdown } from './activity-digest.ts';
 import { ArgError, type LogsArgs } from './args.ts';
 import { formatErrors, formatEvents, formatFrames, formatReports, formatSlow } from './format.ts';
 import {
@@ -18,6 +20,7 @@ import type {
   SlowHist,
   SlowReport,
 } from './queries.ts';
+import { formatWorldSummary, parseWorldSummary } from './worlds.ts';
 
 export class RemoteError extends Error {}
 
@@ -85,6 +88,19 @@ export function remoteUrl(a: LogsArgs): string {
     if (a.session) p.set('session', a.session);
     p.set('name', PHONE_EVENT);
     return `${base}/admin/api/events?${p}`;
+  }
+  if (a.command === 'worlds') {
+    const p = new URLSearchParams();
+    if (a.preview) p.set('db', 'preview');
+    const qs = p.toString();
+    return `${base}/admin/api/world/summary${qs ? `?${qs}` : ''}`;
+  }
+  if (a.command === 'activity') {
+    const p = new URLSearchParams({ limit: String(a.limit) });
+    if (a.preview) p.set('db', 'preview');
+    if (a.ring) p.set('ring', a.ring);
+    if (a.author) p.set('author', a.author);
+    return `${base}/admin/api/activity?${p}`;
   }
   const p = new URLSearchParams({ limit: String(a.limit) });
   if (a.preview) p.set('db', 'preview');
@@ -224,6 +240,27 @@ export async function runRemote(
     case 'phone-report': {
       const row = pickPhoneReport(requireArray<EventRow>(body, 'rows', safeUrl), a.run);
       return a.json ? JSON.stringify(row ?? null) : formatPhoneReport(row, a.run);
+    }
+    case 'worlds': {
+      const summary = parseWorldSummary(body);
+      if (!summary) {
+        throw new RemoteError(`${safeUrl}: unexpected world summary payload`);
+      }
+      return a.json ? JSON.stringify(summary) : formatWorldSummary(summary);
+    }
+    case 'activity': {
+      const parsed = parseActivityReport(body);
+      if (!parsed) {
+        throw new RemoteError(`${safeUrl}: unexpected activity payload`);
+      }
+      const report = filterActivityReport(parsed, {
+        generator: a.generator,
+        habitat: a.habitat,
+        since: a.since,
+      });
+      if (a.json) return JSON.stringify(report);
+      if (a.markdown) return formatActivityMarkdown(report, { joinCmd: a.joinCmd, origin: a.url });
+      return formatActivityReport(report, { joinCmd: a.joinCmd, origin: a.url });
     }
     default:
       throw new ArgError('--remote needs a command');

@@ -7,12 +7,19 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { copyPos } from '../core/world.ts';
+import { copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
+import {
+  isTraversalFeelEnabled,
+  isTraversalFeelReducedMotion,
+  stepDynamicFov,
+} from '../player/traversal-feel.ts';
+import { RING_THERMALS_FLAG } from '../thermals/types.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
-import { setCraftControllingView } from './control.ts';
+import { clearSuitGlideHandoff, setCraftControllingView, setSuitGlideHandoff } from './control.ts';
+import { createCraftCruiseSafetySample, evaluateCraftCruiseSafetyInto } from './envelope.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import {
   type CraftRuntime,
@@ -44,6 +51,10 @@ const scratchControls: CraftControls = {
 };
 
 const scratchRot: CraftAccel = { aS: 0, aU: 0, aH: 0 };
+const scratchCruiseSafety = createCraftCruiseSafetySample();
+const scratchCruiseAheadPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchCruiseSup = { groundH: 0, supportH: 0, overWater: false };
+const scratchCruiseAheadSup = { groundH: 0, supportH: 0, overWater: false };
 
 function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
   try {
@@ -94,6 +105,10 @@ function posChangedExternally(
 }
 
 const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
+/** Minimum AGL (metres) to hand off a Suit boost-hop directly into MV2 Glider under `?flags=traversal-feel`. */
+const SUIT_GLIDE_HANDOFF_MIN_AGL_M = 1.1;
+/** Vertical velocity ceiling (m/s) at which holding Space smoothly opens the glider near Suit boost-hop apex. */
+const SUIT_GLIDE_APEX_VEL_H_MPS = 1.0;
 
 function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
   if (!water || typeof water.waterAt !== 'function' || velH > 0 || !isFinitePos(pos)) return false;
@@ -122,6 +137,9 @@ function endSuitDash(rt: CraftRuntime, world: World): void {
 }
 
 function resetOnPause(rt: CraftRuntime, world: World): void {
+  rt.state.velS = 0;
+  rt.state.velU = 0;
+  rt.state.velH = 0;
   rt.state.boostActive = false;
   rt.state.rollRad = 0;
   rt.state.discontinuity = false;
@@ -129,10 +147,15 @@ function resetOnPause(rt: CraftRuntime, world: World): void {
   rt.wasAirborne = false;
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
-  setCraftControllingView(world, rt.state.mounted);
+  rt.summonSettleS = 0;
+  clearSuitGlideHandoff(world);
+  setCraftControllingView(world, false);
 }
 
 function resetOnDisabledOrCleared(rt: CraftRuntime, world: World): void {
+  rt.state.velS = 0;
+  rt.state.velU = 0;
+  rt.state.velH = 0;
   rt.state.boostActive = false;
   rt.state.rollRad = 0;
   rt.state.discontinuity = false;
@@ -140,7 +163,9 @@ function resetOnDisabledOrCleared(rt: CraftRuntime, world: World): void {
   rt.wasAirborne = false;
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
+  rt.summonSettleS = 0;
   rt.lastRing = null;
+  clearSuitGlideHandoff(world);
   setCraftControllingView(world, false);
 }
 
@@ -198,6 +223,11 @@ export const system: System = {
     const ground = resolveCraftGround(rt, world, ring);
     const water = resolveCraftWater(world, ring);
     const cur = input.cur;
+    const feelEnabled = isTraversalFeelEnabled(world);
+    const feelReducedMotion = feelEnabled
+      ? rt.reducedMotion || isTraversalFeelReducedMotion(world)
+      : false;
+    clearSuitGlideHandoff(world);
 
     // --- Tier 1: Suit mid-air jet dash ---
     if (state.tier === 'suit') {
@@ -218,6 +248,7 @@ export const system: System = {
           state.velU = 0;
           state.velH = 0;
           state.discontinuity = true;
+          if (feelEnabled) view.fovRad = DEFAULT_FOV_RAD;
           return;
         }
 
@@ -252,7 +283,30 @@ export const system: System = {
         rt.hasLastEye = true;
         rt.lastRing = ring;
 
-        if (state.grounded || plungedIntoDeepWater(state.pos, state.velH, water)) {
+        if (feelEnabled) {
+          const speedMps = Math.hypot(state.velS, state.velU, state.velH);
+          stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+        }
+
+        const landedOrPlunged =
+          state.grounded || plungedIntoDeepWater(state.pos, state.velH, water);
+        if (landedOrPlunged) {
+          endSuitDash(rt, world);
+          return;
+        }
+
+        // Under `?flags=traversal-feel` + `?flags=ring-thermals`, seamlessly hand off an airborne
+        // Suit boost-hop into MV2 Glider soaring when holding Space near/past apex or tapping
+        // Space once capacitor is below chain-dash threshold (preserving full horizontal speed).
+        const wantsGlideHandoff =
+          feelEnabled &&
+          world.flags.has(RING_THERMALS_FLAG) &&
+          state.airDensity > 0 &&
+          state.altAglM >= SUIT_GLIDE_HANDOFF_MIN_AGL_M &&
+          ((scratchControls.ascend && state.velH <= SUIT_GLIDE_APEX_VEL_H_MPS) ||
+            (jumpPressed && !chainDash));
+        if (wantsGlideHandoff) {
+          setSuitGlideHandoff(world, state.velS, state.velU, state.velH, state.altAglM);
           endSuitDash(rt, world);
         }
         return;
@@ -339,6 +393,14 @@ export const system: System = {
         setCraftControllingView(world, keepDash);
 
         if (!keepDash) endSuitDash(rt, world);
+        if (feelEnabled) {
+          stepDynamicFov(
+            view,
+            Math.hypot(state.velS, state.velU, state.velH),
+            dtS,
+            feelReducedMotion,
+          );
+        }
         safeObsEvent('craft.boost.start', { tier: 'suit', energy: state.energy });
         return;
       }
@@ -405,6 +467,9 @@ export const system: System = {
       rt.prevBoostActive = false;
       resetCraftAux(state, params.hoverTargetM);
       forcedDiscontinuity = true;
+      if (feelEnabled && ringChanged) {
+        view.fovRad = DEFAULT_FOV_RAD;
+      }
     }
 
     const boostHeld = (cur.buttons & INPUT_BUTTONS.run) !== 0;
@@ -421,6 +486,73 @@ export const system: System = {
     scratchControls.reducedMotion = rt.reducedMotion;
 
     stepCraft(state, ring, ground, water, scratchControls, dtS);
+
+    // Smooth summon hover-settle, automatic atmospheric terrain-clearance floor, and
+    // O'Neill Option B 3L+3W glass-bay / 0.85 R ceiling safety envelope (zero heap allocs).
+    const safeDt = Number.isFinite(dtS) && dtS > 0 ? Math.min(dtS, 0.25) : 0;
+    if (safeDt > 0 && (state.tier === 'flycycle' || state.tier === 'ship')) {
+      const supNow = sampleCraftSupport(state.pos, ground, water, scratchCruiseSup);
+      let aheadSupH = supNow.supportH;
+      const hSpd = Math.hypot(state.velS, state.velU);
+      if (state.tier === 'ship' && Number.isFinite(hSpd) && hSpd > 10) {
+        const leadM = Math.min(35, hSpd * 0.35);
+        const inv = leadM / hSpd;
+        scratchCruiseAheadPos.ts0 = state.pos.ts0;
+        scratchCruiseAheadPos.s = state.pos.s + state.velS * inv;
+        scratchCruiseAheadPos.u = state.pos.u + state.velU * inv;
+        scratchCruiseAheadPos.h = state.pos.h;
+        wrapPos(scratchCruiseAheadPos, C);
+        const aheadSup = sampleCraftSupport(
+          scratchCruiseAheadPos,
+          ground,
+          water,
+          scratchCruiseAheadSup,
+        );
+        if (aheadSup.supportH > aheadSupH) aheadSupH = aheadSup.supportH;
+      }
+
+      const hasManualHoriz = Math.abs(cur.moveX) > 1e-4 || Math.abs(cur.moveY) > 1e-4;
+      evaluateCraftCruiseSafetyInto(
+        ring,
+        state.pos,
+        state.velS,
+        state.velU,
+        state.velH,
+        state.tier,
+        supNow.supportH,
+        aheadSupH,
+        scratchControls.descend,
+        hasManualHoriz,
+        scratchCruiseSafety,
+      );
+
+      if (scratchCruiseSafety.climbAssistMps2 > 0) {
+        state.velH += scratchCruiseSafety.climbAssistMps2 * safeDt;
+        state.pos.h += scratchCruiseSafety.climbAssistMps2 * safeDt * safeDt * 0.5;
+      }
+      if (scratchCruiseSafety.windowAvoidanceAccelS !== 0) {
+        state.velS += scratchCruiseSafety.windowAvoidanceAccelS * safeDt;
+        state.pos.s += scratchCruiseSafety.windowAvoidanceAccelS * safeDt * safeDt * 0.5;
+      }
+      if (rt.summonSettleS > 0) {
+        rt.summonSettleS = Math.max(0, rt.summonSettleS - safeDt);
+        if (!scratchControls.ascend && !scratchControls.descend) {
+          state.velH *= Math.exp(-6 * safeDt);
+        }
+      }
+      const minH = supNow.supportH + params.minClearanceM;
+      if (state.pos.h < minH) {
+        state.pos.h = minH;
+        if (state.velH < 0) state.velH = 0;
+      }
+      if (state.pos.h > scratchCruiseSafety.ceilingClampH) {
+        state.pos.h = scratchCruiseSafety.ceilingClampH;
+        if (state.velH > 0) state.velH = 0;
+      }
+      const rawAgl = state.pos.h - supNow.supportH;
+      state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
+    }
+
     if (forcedDiscontinuity) state.discontinuity = true;
     sanitisePos(state.pos);
     wrapPos(state.pos, C);
@@ -435,6 +567,9 @@ export const system: System = {
     view.pos.s = state.pos.s;
     view.pos.u = state.pos.u;
     view.pos.h = state.pos.h + params.eyeOffsetM;
+    if (feelEnabled) {
+      stepDynamicFov(view, Math.hypot(state.velS, state.velU, state.velH), dtS, feelReducedMotion);
+    }
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;
     rt.lastRing = ring;

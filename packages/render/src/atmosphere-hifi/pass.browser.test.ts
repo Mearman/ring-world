@@ -21,6 +21,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
+import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
@@ -869,5 +870,89 @@ describe('AtmosphereHifi (WebGPU)', () => {
     expect(Math.abs(mDip[2] - mAbove[2])).toBeLessThan(12);
     expect(mBasin[2]).toBeGreaterThan(100);
     expect(Math.abs(mBasin[2] - mAbove[2])).toBeLessThan(12);
+  }, 60_000);
+
+  it('renders closed O’Neill cylinder end caps cleanly in HifiSkyPass without errors (#2219)', async () => {
+    if (!(await hasWebGpu())) return;
+    const base = skyPresetById('orbital').spec;
+    const islandThree = buildOneillCylinderRingSpec(base, 'island-three');
+    const openSameScale = { ...islandThree, ends: 'rim' as const };
+    const dayTimeS = timeForDayFraction(islandThree, 0, 0.44);
+
+    const { renderer, view, errors } = await getSharedSkyRenderer(openSameScale);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: Math.PI / 2,
+        pitch: 0.19,
+        fovRad: 1.2,
+        timeS: dayTimeS,
+      },
+      true,
+    );
+    const openFrame = (await captureFrame(renderer)).rgba;
+
+    renderer.setRing(islandThree);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: Math.PI / 2,
+        pitch: 0.19,
+        fovRad: 1.2,
+        timeS: dayTimeS,
+      },
+      true,
+    );
+    const cappedFrame = (await captureFrame(renderer)).rgba;
+    expect(errors).toEqual([]);
+
+    let changed = 0;
+    const total = cappedFrame.length / 4;
+    for (let i = 0; i < cappedFrame.length; i += 4) {
+      const dr = Math.abs((cappedFrame[i] ?? 0) - (openFrame[i] ?? 0));
+      const dg = Math.abs((cappedFrame[i + 1] ?? 0) - (openFrame[i + 1] ?? 0));
+      const db = Math.abs((cappedFrame[i + 2] ?? 0) - (openFrame[i + 2] ?? 0));
+      if (dr > 10 || dg > 10 || db > 10) changed++;
+    }
+    expect(changed / total).toBeGreaterThan(0.05);
+
+    const cx = (Math.floor(H / 2) * W + Math.floor(W / 2)) * 4;
+    const centerLuma =
+      0.2126 * (cappedFrame[cx] ?? 0) +
+      0.7152 * (cappedFrame[cx + 1] ?? 0) +
+      0.0722 * (cappedFrame[cx + 2] ?? 0);
+    expect(centerLuma).toBeGreaterThan(35);
+
+    // Option B banded cylinder (bands = 6 -> 3 land + 3 window strips + 45° solar mirrors)
+    // differs cleanly from continuous Option A overhead with 0 WebGPU validation errors.
+    const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayTimeS },
+      true,
+    );
+    const optAFrame = (await captureFrame(renderer)).rgba;
+
+    renderer.setRing(banded);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayTimeS },
+      true,
+    );
+    const optBFrame = (await captureFrame(renderer)).rgba;
+    expect(errors).toEqual([]);
+
+    let bandChanged = 0;
+    for (let i = 0; i < optBFrame.length; i += 4) {
+      const dr = Math.abs((optBFrame[i] ?? 0) - (optAFrame[i] ?? 0));
+      const dg = Math.abs((optBFrame[i + 1] ?? 0) - (optAFrame[i + 1] ?? 0));
+      const db = Math.abs((optBFrame[i + 2] ?? 0) - (optAFrame[i + 2] ?? 0));
+      if (dr > 10 || dg > 10 || db > 10) bandChanged++;
+    }
+    expect(bandChanged / total).toBeGreaterThan(0.08);
   }, 60_000);
 });

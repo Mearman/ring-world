@@ -16,6 +16,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { skyDayLengthS, skyLightFill } from './light-compat.ts';
+import { buildOneillCylinderRingSpec } from './oneill.ts';
 import { createSkyPass, SKY_PASS_ORDER, type SkyPass, flag as skyFlag } from './pass.ts';
 import { skyPresetById, withLightKind } from './presets.ts';
 
@@ -620,10 +621,34 @@ describe('SkyPass (WebGPU)', () => {
   it('keeps sky pass CPU encode time small', async (t) => {
     const { available, isSoftware } = await probeAdapter();
     if (!available) return t.skip();
-    const { r, view } = await getSharedSkyRenderer();
+    const { r, view, getSkyPass } = await getSharedSkyRenderer();
+    const skyPass = getSkyPass();
+    expect(skyPass).not.toBeNull();
+    if (skyPass) {
+      expect(skyPass.usingF16).toBe(Boolean(r.device?.features.has('shader-f16')));
+      await skyPass.waitForPendingPipelines();
+      expect(skyPass.pendingSpecializedPipelineCount).toBe(0);
+    }
     const great = skyPresetById('great').spec;
     const greatDay = skyDayLengthS(great);
     r.setRing(great);
+
+    // Reduced motion freezes dynamic sky evolution byte-identical (0-px diff) across advancing timeS.
+    if (skyPass) {
+      skyPass.setReducedMotion(true);
+      expect(skyPass.reducedMotion).toBe(true);
+      view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
+      const rmShot0 = await captureFrame(r);
+      view.set(
+        { ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: greatDay * 0.5 },
+        true,
+      );
+      const rmShot1 = await captureFrame(r);
+      expect(rmShot1.rgba).toEqual(rmShot0.rgba);
+      skyPass.setReducedMotion(false);
+      expect(skyPass.reducedMotion).toBe(false);
+    }
+
     view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
 
     const warmupFrames = isSoftware ? 4 : 20;
@@ -695,6 +720,106 @@ describe('SkyPass (WebGPU)', () => {
     }
     expect(maxArchStep).toBeLessThan(8);
     expect(maxSideStep).toBeLessThan(8);
+  });
+
+  it('renders closed O’Neill cylinder end caps (Island Three & Rama) inside and from exterior space (#2219)', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const { r, view } = await getSharedSkyRenderer();
+    const base = skyPresetById('orbital').spec;
+    const islandThree = buildOneillCylinderRingSpec(base, 'island-three');
+    const openSameScale = { ...islandThree, ends: 'rim' as const };
+    const dayS = skyDayLengthS(islandThree);
+
+    // Compare looking along +u toward the +W/2 end cap vs an open rim of the same dimensions at dusk/night.
+    r.setRing(openSameScale);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: Math.PI / 2,
+        pitch: 0.19,
+        fovRad: 1.2,
+        timeS: dayS * 0.42,
+      },
+      true,
+    );
+    const openAxial = (await captureFrame(r)).rgba;
+
+    r.setRing(islandThree);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 120,
+        yaw: Math.PI / 2,
+        pitch: 0.19,
+        fovRad: 1.2,
+        timeS: dayS * 0.42,
+      },
+      true,
+    );
+    const cappedAxial = (await captureFrame(r)).rgba;
+
+    // The closed Island Three end cap visibly fills the axial center where open rim sees sky/space.
+    expect(diffFraction(openAxial, cappedAxial, 12)).toBeGreaterThan(0.08);
+    expect(luma(px(cappedAxial, W / 2, H / 2))).toBeGreaterThan(40);
+
+    // Rama (R = 8 km, W = 50 km): interior axial view + exterior bulkhead from outside |u| > W/2.
+    const rama = buildOneillCylinderRingSpec(base, 'rama');
+    r.setRing(rama);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 200,
+        yaw: -Math.PI / 2,
+        pitch: 0.28,
+        fovRad: 1.2,
+        timeS: dayS * 0.45,
+      },
+      true,
+    );
+    const ramaInside = (await captureFrame(r)).rgba;
+    expect(luma(px(ramaInside, W / 2, H / 2))).toBeGreaterThan(35);
+
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 38_000,
+        h: 8_000,
+        yaw: -Math.PI / 2,
+        pitch: 0,
+        fovRad: 1.2,
+        timeS: dayS * 0.45,
+      },
+      true,
+    );
+    const ramaOutside = (await captureFrame(r)).rgba;
+    expect(ramaOutside.length).toBe(W * H * 4);
+    expect(luma(px(ramaOutside, 2, 2))).toBeLessThan(30);
+
+    // Option B Island Three (bands = 6 -> 3 land + 3 window strips with 45° external solar mirrors):
+    // looking up across the cylinder overhead visibly opens window strips & bright mirror vs continuous Option A.
+    const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
+    r.setRing(islandThree);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optA = (await captureFrame(r)).rgba;
+
+    r.setRing(banded);
+    view.set(
+      { ts0: 0, s: 0, u: 0, h: 1_200, yaw: 0.45, pitch: 0.55, fovRad: 1.35, timeS: dayS * 0.42 },
+      true,
+    );
+    const optB = (await captureFrame(r)).rgba;
+    expect(diffFraction(optA, optB, 10)).toBeGreaterThan(0.1);
   });
 });
 

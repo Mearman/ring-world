@@ -40,6 +40,10 @@ export interface GamepadOptions {
   lookSpeed?: number;
   /** Look response exponent: 1 linear, 2 gives fine aim near the centre. Default 2. */
   lookCurve?: number;
+  /** Toggle latched sprint on L3 (`PAD.leftStick`) click instead of requiring continuous hold. Default true. */
+  sprintToggle?: boolean;
+  /** Analog activation threshold (`0..1`) for L2/R2 triggers (`PAD.lt`/`PAD.rt`). Default 0.35. */
+  triggerThreshold?: number;
   /** Source of pads; tests and tools replace it. Default navigator.getGamepads. */
   getGamepads?: () => ArrayLike<Gamepad | null>;
 }
@@ -55,6 +59,7 @@ export function shapeStick(
   exponent: number,
   out: { x: number; y: number },
 ): void {
+  if (!out || typeof out !== 'object') return;
   if (
     !Number.isFinite(x) ||
     !Number.isFinite(y) ||
@@ -75,7 +80,16 @@ export function shapeStick(
     return;
   }
   const t = Math.min(1, (m - dz) / (1 - dz));
-  const k = (exponent === 1 ? t : t ** exponent) / m;
-  out.x = x * k;
-  out.y = y * k;
+  const mag = exponent === 1 ? t : t ** exponent;
+  if (!Number.isFinite(mag) || mag <= 0) {
+    out.x = 0;
+    out.y = 0;
+    return;
+  }
+  // Divide by `m` first so the unit vector stays in [-1, 1] and subnormal magnitudes
+  // with `exponent < 1` never overflow `mag / m` to Infinity (which would yield 0 * Inf = NaN).
+  const ox = (x / m) * mag;
+  const oy = (y / m) * mag;
+  out.x = ox === 0 ? 0 : ox;
+  out.y = oy === 0 ? 0 : oy;
 }

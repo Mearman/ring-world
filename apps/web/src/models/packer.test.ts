@@ -17,7 +17,7 @@ import { obs, setTelemetry } from '@arcward/obs';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { MODEL_SITE_TILE_LEVEL, modelSitesFor, ringContext } from '@arcward/worldgen';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
 import { placeFromAddress, sectorOf } from '../world.ts';
@@ -172,7 +172,9 @@ describe('models/packer', () => {
     expect(out[MODEL_INSTANCE_FIELD.x]).toBeCloseTo(1, 5);
     expect(out[MODEL_INSTANCE_FIELD.y]).toBeCloseTo(-0.5, 5);
     expect(out[MODEL_INSTANCE_FIELD.z]).toBeCloseTo(-1.4, 5);
-    expect(out[MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(0.75 - Math.PI / 2, 5);
+    // Flycycle mesh nose points +z (matching ModelPass +z -> +s forward), so yawOffsetRad === 0.
+    expect(CRAFT_MODEL_PLACEMENT.flycycle?.yawOffsetRad).toBe(0);
+    expect(out[MODEL_INSTANCE_FIELD.yaw]).toBeCloseTo(0.75, 5);
     expect(out[MODEL_INSTANCE_FIELD.modelIndex]).toBe(2); // craft/flycycle
 
     const n2 = appendCraftModelInstance(
@@ -332,12 +334,17 @@ describe('models/render-bridge & boot', () => {
     };
 
     const channel = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     try {
       scopeTarget.dispatchEvent(
         new MessageEvent('message', {
           data: { __arcwardModelsPort: true, port: channel.port2 },
         }),
       );
+      channel.port2.addEventListener('message', onPortMsg);
       hooks.onPasses?.([fakePass], specA);
 
       const viewListeners = new Set<(m: Extract<SimToMain, { type: 'view' }>) => void>();
@@ -393,13 +400,17 @@ describe('models/render-bridge & boot', () => {
       });
 
       await ctrl.ready;
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(
+        () => {
+          expect(receivedManifests).toHaveLength(1);
+          expect(receivedCounts.at(-1)).toBe(1);
+        },
+        { interval: 1, timeout: 5_000 },
+      );
 
       expect(ctrl.getStats().ringKey).toBe(ringKey(specA));
       expect(ctrl.getStats().instanceCount).toBe(1);
-      expect(receivedManifests).toHaveLength(1);
       expect(receivedManifests[0]?.baseUrl).toBe(DEFAULT_MODELS_BASE_URL);
-      expect(receivedCounts.at(-1)).toBe(1);
 
       // Device recovery replays both manifest (with baseUrl) and latest batch cleanly.
       hooks.onPasses?.([fakePass], specA);
@@ -435,11 +446,14 @@ describe('models/render-bridge & boot', () => {
           reducedMotion: false,
         });
       }
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(receivedCounts.at(-1)).toBe(2), {
+        interval: 1,
+        timeout: 5_000,
+      });
       expect(ctrl.getStats().instanceCount).toBe(2);
-      expect(receivedCounts.at(-1)).toBe(2);
 
       // Switching craft via publishCraftTelemetry bridge updates the mounted craft too.
+      const beforeShip = portDeliveries;
       publishCraftTelemetry(fakeApp as App, {
         tier: 'ship',
         mounted: true,
@@ -457,14 +471,20 @@ describe('models/render-bridge & boot', () => {
         rollRad: 0,
         reducedMotion: false,
       });
-      await new Promise((r) => setTimeout(r, 20));
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeShip), {
+        interval: 1,
+        timeout: 5_000,
+      });
       expect(ctrl.getStats().instanceCount).toBe(2);
       clearCraftTelemetry(fakeApp as App);
 
       ctrl.stop();
-      await new Promise((r) => setTimeout(r, 20));
-      expect(receivedCounts.at(-1)).toBe(0);
+      await vi.waitFor(() => expect(receivedCounts.at(-1)).toBe(0), {
+        interval: 1,
+        timeout: 5_000,
+      });
     } finally {
+      channel.port2.removeEventListener('message', onPortMsg);
       channel.port1.close();
       channel.port2.close();
     }

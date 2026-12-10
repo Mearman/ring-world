@@ -34,9 +34,15 @@ describe('bindings', () => {
   });
 
   it('always compiles the virtual codes for on-screen buttons', () => {
-    const m = compileBindings({ ...defaultBindings, survey: [] });
+    const m = compileBindings({ ...defaultBindings, survey: [], run: [] });
     expect(m.get(VIRTUAL_CODES.survey)).toEqual([ACTIONS.indexOf('survey')]);
     expect(m.get(VIRTUAL_CODES.flyToggle)).toEqual([ACTIONS.indexOf('flyToggle')]);
+    expect(m.get(VIRTUAL_CODES.run)).toEqual([ACTIONS.indexOf('run')]);
+  });
+
+  it('binds gamepad triggers R2/L2 to run/crouch alongside L3 and B', () => {
+    expect(defaultBindings.run).toEqual(expect.arrayContaining(['Pad10', 'Pad7']));
+    expect(defaultBindings.crouch).toEqual(expect.arrayContaining(['Pad1', 'Pad6']));
   });
 
   it('compiles codes to action indexes, allowing shared codes', () => {
@@ -83,5 +89,12 @@ describe('bindings', () => {
       jump: 'Space' as unknown as string[],
     });
     expect(fromBadAction.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
+
+    // Inherited prototype arrays must not leak into compiled bindings.
+    const proto = { jump: ['KeyZ'] };
+    const inherited = Object.create(proto) as typeof defaultBindings;
+    const fromInherited = compileBindings(inherited);
+    expect(fromInherited.has('KeyZ')).toBe(false);
+    expect(fromInherited.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
   });
 });

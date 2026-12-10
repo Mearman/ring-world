@@ -1,14 +1,21 @@
 import type { WorldAddress } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import {
   buildPostcardPngMetadata,
   computePostcardSize,
   formatPostcardCaption,
   formatPostcardClock,
+  formatPostcardGeneratorLabel,
   formatRingClassLabel,
+  hasCuratedPostcardGenerator,
+  listPostcardGeneratorIds,
   MAX_POSTCARD_DIM_PX,
   postcardFilename,
+  resolvePostcardOptionBBandPairs,
+  resolvePostcardOptionBStripLabel,
 } from './compose.ts';
+import { POSTCARD_OVERLAY_CSS } from './overlay.ts';
 
 const SAMPLE_ADDRESS: WorldAddress = {
   ring: 'amber-hollow',
@@ -148,5 +155,81 @@ describe('postcard formatting helpers', () => {
     });
 
     expect(buildPostcardPngMetadata({ caption: null })).toBeNull();
+  });
+
+  it('covers 26/26 live world generators (prototype-safe + 27+ fallback), defaulted Option B 3L+3W strips, and scoped Clean View / mobile / forced-colors CSS', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    expect(listPostcardGeneratorIds().length).toBeGreaterThanOrEqual(26);
+    for (const g of live) {
+      expect(hasCuratedPostcardGenerator(g.id)).toBe(true);
+      expect(formatPostcardGeneratorLabel(g.id).length).toBeGreaterThan(2);
+    }
+    expect(formatPostcardGeneratorLabel('bioluminescent-fjords-v1')).toBe('Bioluminescent Fjords');
+    expect(formatPostcardGeneratorLabel('redwood-calderas-v1')).toBe('Redwood Calderas');
+    expect(hasCuratedPostcardGenerator('constructor')).toBe(false);
+    expect(hasCuratedPostcardGenerator('toString')).toBe(false);
+    expect(hasCuratedPostcardGenerator('__proto__')).toBe(false);
+    expect(formatPostcardGeneratorLabel('aurora-glaciers-v1')).toBe('Aurora Glaciers');
+
+    // Defaulted oneill-banded-v1 -> 3 pairs (3L+3W), explicit bands: 1 -> 0 (Option A), open ring -> 0.
+    const defaultedOneill = {
+      ends: 'caps' as const,
+      bands: undefined as unknown as number,
+      circumferenceM: 24_000,
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolvePostcardOptionBBandPairs(defaultedOneill)).toBe(3);
+    expect(resolvePostcardOptionBBandPairs({ ...defaultedOneill, bands: 1 })).toBe(0);
+    expect(resolvePostcardOptionBBandPairs({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(resolvePostcardOptionBBandPairs({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(resolvePostcardOptionBBandPairs({ ends: 'rim', bands: 6 })).toBe(0);
+
+    expect(resolvePostcardOptionBStripLabel(defaultedOneill, { ts0: 0, s: 1_000 })).toBe(
+      'Land Strip 1/3',
+    );
+    expect(resolvePostcardOptionBStripLabel(defaultedOneill, { ts0: 0, s: 5_000 })).toBe(
+      'Glass Window Strip 1/3',
+    );
+    expect(
+      resolvePostcardOptionBStripLabel({ ...defaultedOneill, bands: 1 }, { ts0: 0, s: 5_000 }),
+    ).toBe('');
+
+    const customCaption = formatPostcardCaption({
+      address: SAMPLE_ADDRESS,
+      ringClass: 'orbital',
+      generator: 'bioluminescent-fjords-v1',
+      optionBStrip: 'Land Strip 1/3',
+      dayFraction: 0.5,
+      origin: 'https://arcward.app',
+    });
+    expect(customCaption.subtitle).toContain('Bioluminescent Fjords');
+    expect(customCaption.subtitle).toContain('Land Strip 1/3');
+
+    // Scoped CSS invariants: zero !important, 4-selector Clean View, monotonic 4-panel .aw-top-right
+    // clearance (60 -> 108 -> 156 -> 204 -> 248px), post-base mobile 600px clamp, bottom yields, forced-colors.
+    expect(POSTCARD_OVERLAY_CSS).not.toContain('!important');
+    expect(POSTCARD_OVERLAY_CSS).toContain('html.aw-clean .aw-postcard-host');
+    expect(POSTCARD_OVERLAY_CSS).toContain('body.aw-clean .aw-postcard-host');
+    expect(POSTCARD_OVERLAY_CSS).toContain('.aw-clean .aw-postcard-host');
+    expect(POSTCARD_OVERLAY_CSS).toContain('.aw-ui.aw-clean .aw-postcard-host');
+    expect(POSTCARD_OVERLAY_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-postcard-host');
+    expect(POSTCARD_OVERLAY_CSS).toContain('top: 60px;');
+    expect(POSTCARD_OVERLAY_CSS).toContain(':where(body:has(.aw-p-help:not([hidden])))');
+    expect(POSTCARD_OVERLAY_CSS).toContain(':where(body:has(.aw-p-options:not([hidden])))');
+    expect(POSTCARD_OVERLAY_CSS).toContain(':where(body:has(.aw-p-tool-dock:not([hidden])))');
+    expect(POSTCARD_OVERLAY_CSS).toContain('@media (max-width: 600px)');
+    expect(POSTCARD_OVERLAY_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      POSTCARD_OVERLAY_CSS.indexOf('.aw-postcard-popover {'),
+    );
+    expect(POSTCARD_OVERLAY_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      POSTCARD_OVERLAY_CSS.indexOf('.aw-p-tool-dock'),
+    );
+    expect(POSTCARD_OVERLAY_CSS.indexOf('.aw-p-audio-captions')).toBeGreaterThan(
+      POSTCARD_OVERLAY_CSS.indexOf('@media (max-width: 600px)'),
+    );
+    expect(POSTCARD_OVERLAY_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(POSTCARD_OVERLAY_CSS).toContain('@media (forced-colors: active)');
+    expect(POSTCARD_OVERLAY_CSS).toContain('forced-color-adjust: auto');
   });
 });

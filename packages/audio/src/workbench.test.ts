@@ -11,7 +11,34 @@ const ROOT = resolve(SRC_DIR, '..');
 const HTML = readFileSync(resolve(ROOT, 'workbench/index.html'), 'utf8');
 const MAIN = readFileSync(resolve(ROOT, 'workbench/main.ts'), 'utf8');
 
-const NON_ENGINE_DIRS = new Set(['core', 'worklet', '__tests__', 'testing']);
+const NON_ENGINE_DIRS = new Set([
+  'alpine-glacier',
+  'aurora-choir',
+  'beacon-chimes',
+  'biome-ambience',
+  'builders-gate',
+  'bus',
+  'cave-drip',
+  'core',
+  'cylinder-resonance',
+  'desert-canyon',
+  'excavation-bed',
+  'habitat-acoustics',
+  'maglev-transit',
+  'obsidian-steppe',
+  'redwood-canopy',
+  'shelter-hearth',
+  'soaring-wind',
+  'storm-audio',
+  'tidal-estuary',
+  'traversal-audio',
+  'unified-worklet',
+  'volcanic-geothermal',
+  'water-acoustics',
+  'worklet',
+  '__tests__',
+  'testing',
+]);
 
 const ENGINE_WORKBENCH_SYMBOLS: Readonly<Record<string, string>> = {
   ambience: 'startAmbienceAudio',
@@ -21,6 +48,7 @@ const ENGINE_WORKBENCH_SYMBOLS: Readonly<Record<string, string>> = {
   'echo-stones': 'createEchoStonePlayer',
   fauna: 'createFaunaAudioController',
   footsteps: 'startFootstepAudio',
+  music: 'createAmbientMusicController',
   soundscape: 'startSoundscapeAudio',
   stings: 'createStingPlayer',
   survival: 'startSurvivalAudio',

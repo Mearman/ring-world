@@ -5,10 +5,15 @@ import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core'
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import applyWgsl from './apply.wgsl?raw';
-import { AtmosphereHifiApplyPass } from './apply-pass.ts';
+import {
+  AtmosphereHifiApplyPass,
+  buildHifiApplyShaderWgsl,
+  HIFI_APPLY_SHADER_WGSL,
+} from './apply-pass.ts';
 import commonWgsl from './common.wgsl?raw';
+import froxelWgsl from './froxel.wgsl?raw';
 import hifiSkyWgsl from './hifi-sky.wgsl?raw';
-import { HifiSkyPass } from './hifi-sky-pass.ts';
+import { buildHifiSkyShaderWgsl, HIFI_SKY_SHADER_WGSL, HifiSkyPass } from './hifi-sky-pass.ts';
 import { HIFI_MS_SHADER_WGSL, HIFI_SKYVIEW_SHADER_WGSL } from './lut-shaders.ts';
 import { AtmosphereHifiPass } from './pass.ts';
 import { DeferredTextureRetirer } from './retire.ts';
@@ -262,5 +267,231 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(HIFI_SKYVIEW_SHADER_WGSL).toContain('hifiSampleMsPreU(');
     expect(commonWgsl).toContain('fn hifiSampleTransPreU(');
     expect(commonWgsl).toContain('fn hifiSampleMsPreU(');
+  });
+
+  it('dispatches 4x4 froxel workgroups, hoists invariants, and keeps bit-exact hash/glare fast paths', async () => {
+    expect(froxelWgsl).toContain('@compute @workgroup_size(4, 4, 1)');
+    expect(froxelWgsl).toContain('let sliceScale = u.slab1.w * invDenom * invDenom;');
+    expect(froxelWgsl).toContain('let activeShafts = useShafts && shaftBlend > 0.0;');
+    expect(hifiSkyWgsl).toContain('const VNOISE_Z: u32 =');
+    expect(hifiSkyWgsl).toContain('let seedBias = seed *');
+    expect(hifiSkyWgsl).toContain('if (skyCover >= 0.85 || starWeight <= lo1)');
+    expect(hifiSkyWgsl).toContain('if (cosStar <= 0.985 && starAlpha <= 0.008)');
+    expect(hifiSkyWgsl).toContain('let farTheta = min(effAlpha * 48.0, HSKY_PI);');
+    expect(hifiSkyWgsl).toContain('if (cosStar <= min(0.985, farCos))');
+    expect(hifiSkyWgsl).not.toContain('select(hskyFastAcos(');
+
+    stubWebGpuGlobals();
+    const dispatches: Array<[number, number, number]> = [];
+    const device = {
+      createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+      createTexture: ({ label }: { label?: string }) => ({
+        label,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
+      queue: { writeBuffer() {}, onSubmittedWorkDone: async () => {} },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = new AtmosphereHifiPass();
+    await pass.init(device, ring);
+    const ctx = {
+      device,
+      encoder: {
+        beginComputePass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups(x: number, y = 1, z = 1) {
+              dispatches.push([x, y, z]);
+            },
+            end() {},
+          };
+        },
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      timeS: 1,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: emptyViewState(),
+      ring,
+    } as unknown as FrameContext;
+    pass.encode(ctx);
+    // Hero high tier uses 32x16 froxels -> ceil(32/4)=8, ceil(16/4)=4 workgroups.
+    expect(dispatches.at(-1)).toEqual([8, 4, 1]);
+    pass.destroy();
+  });
+
+  it('enables shader-f16 aliases conditionally with f32 fallback and specializes HSKY_IS_CAPPED (#736)', async () => {
+    const applyF32 = buildHifiApplyShaderWgsl(false);
+    const applyF16 = buildHifiApplyShaderWgsl(true);
+    expect(HIFI_APPLY_SHADER_WGSL).toBe(applyF32);
+    expect(applyF32).toContain('alias ff16 = f32;');
+    expect(applyF32).not.toContain('enable f16;');
+    expect(applyF16).toContain('enable f16;');
+    expect(applyF16).toContain('alias ff16 = f16;');
+
+    const skyF32 = buildHifiSkyShaderWgsl(false);
+    const skyF16 = buildHifiSkyShaderWgsl(true);
+    expect(HIFI_SKY_SHADER_WGSL).toBe(skyF32);
+    expect(skyF32).toContain('alias ff16 = f32;');
+    expect(skyF32).toContain('override HSKY_IS_CAPPED: u32 = 2u;');
+    expect(skyF32).not.toContain('enable f16;');
+    expect(skyF16).toContain('enable f16;');
+    expect(skyF16).toContain('alias ff16 = f16;');
+    // Neither body may contain literal `h` suffixes because the same WGSL compiles in f32 fallback.
+    expect(applyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    expect(hifiSkyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+    stubWebGpuGlobals();
+    const g = globalThis as Record<string, unknown>;
+    g.GPUBufferUsage = {
+      ...(g.GPUBufferUsage as Record<string, number>),
+      VERTEX: 32,
+      INDEX: 16,
+      COPY_DST: 8,
+      UNIFORM: 64,
+    };
+    g.GPUTextureUsage = {
+      ...(g.GPUTextureUsage as Record<string, number>),
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+    };
+
+    const runInitCheck = async (hasF16: boolean, capped: boolean) => {
+      const shaderCodes: Record<string, string> = {};
+      const skyConsts: Array<Record<string, number>> = [];
+      const device = {
+        features: { has: (f: string) => f === 'shader-f16' && hasF16 },
+        limits: { maxTextureDimension2D: 4096 },
+        createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+        createTexture: ({ label }: { label?: string }) => ({
+          label,
+          createView: () => ({}),
+          destroy() {},
+        }),
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createBindGroup: () => ({}),
+        createShaderModule: ({ label, code }: { label?: string; code: string }) => {
+          if (label) shaderCodes[label] = code;
+          return { label };
+        },
+        createRenderPipelineAsync: async (desc: {
+          label?: string;
+          fragment?: { constants?: Record<string, number> };
+        }) => {
+          if (desc.label?.startsWith('hifi-sky ') && desc.fragment?.constants) {
+            skyConsts.push(desc.fragment.constants);
+          }
+          return { label: desc.label };
+        },
+        queue: { writeBuffer() {}, writeTexture() {} },
+      } as unknown as GPUDevice;
+
+      const ring: RingSpec = {
+        ...debugRing(),
+        ends: capped ? 'caps' : 'rim',
+      };
+      const apply = new AtmosphereHifiApplyPass();
+      const sky = new HifiSkyPass();
+      await apply.init(device, ring);
+      await sky.init(device, ring);
+      apply.destroy();
+      sky.destroy();
+      return { shaderCodes, skyConsts };
+    };
+
+    const withF16 = await runInitCheck(true, true);
+    expect(withF16.shaderCodes['atmo-hifi apply']).toContain('enable f16;');
+    expect(withF16.shaderCodes['hifi-sky']).toContain('enable f16;');
+    expect(withF16.skyConsts).toHaveLength(4);
+    expect(withF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 1)).toBe(true);
+
+    const withoutF16 = await runInitCheck(false, false);
+    expect(withoutF16.shaderCodes['atmo-hifi apply']).toContain('alias ff16 = f32;');
+    expect(withoutF16.shaderCodes['atmo-hifi apply']).not.toContain('enable f16;');
+    expect(withoutF16.shaderCodes['hifi-sky']).toContain('alias ff16 = f32;');
+    expect(withoutF16.shaderCodes['hifi-sky']).not.toContain('enable f16;');
+    expect(withoutF16.skyConsts).toHaveLength(4);
+    expect(withoutF16.skyConsts.every((c) => c.HSKY_IS_CAPPED === 0)).toBe(true);
+  });
+
+  it('parallelizes MultiScatter 64-dir reduction, gates HIFI_APPLY_HW_DEPTH, and skips inner arch shading on transparent window strips (#736)', async () => {
+    expect(HIFI_MS_SHADER_WGSL).toContain('@compute @workgroup_size(64, 1, 1)');
+    expect(HIFI_MS_SHADER_WGSL).toContain('workgroupBarrier();');
+    expect(applyWgsl).toContain('override HIFI_APPLY_HW_DEPTH: bool = false;');
+    expect(applyWgsl).toContain('if (!HIFI_APPLY_HW_DEPTH && depth <= 0.0)');
+    expect(hifiSkyWgsl).toContain('if (fract(fract(sNorm) * bandPairs) < 0.5)');
+
+    stubWebGpuGlobals();
+    const dispatches: Array<[number, number, number]> = [];
+    const device = {
+      createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+      createTexture: ({ label }: { label?: string }) => ({
+        label,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
+      queue: { writeBuffer() {}, onSubmittedWorkDone: async () => {} },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = new AtmosphereHifiPass();
+    await pass.init(device, ring);
+    const ctx = {
+      device,
+      encoder: {
+        beginComputePass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups(x: number, y = 1, z = 1) {
+              dispatches.push([x, y, z]);
+            },
+            end() {},
+          };
+        },
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      timeS: 1,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: emptyViewState(),
+      ring,
+    } as unknown as FrameContext;
+    pass.encode(ctx);
+    // Index 0 = transmittance (32x8), index 1 = multi-scatter (32x32 workgroups of 64 dirs).
+    expect(dispatches[1]).toEqual([32, 32, 1]);
+    pass.destroy();
   });
 });

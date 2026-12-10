@@ -12,6 +12,7 @@ import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
@@ -35,14 +36,34 @@ import weatherBodyWgsl from './weather.wgsl?raw';
 /** Feature flag gating this pass (`?flags=weather-precip`). */
 export const flag = WEATHER_PRECIP_FLAG;
 
-/** Full composed WGSL source for `WeatherPass`. */
-export const WEATHER_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  weatherBodyWgsl,
-);
+/** Hue-preserving HDR luminance ceiling for precipitation & lightning sheen. */
+export const WEATHER_HDR_CAP = 1.6;
+
+const WEATHER_F32_ALIASES_WGSL = 'alias wf16 = f32;\nalias wvec3 = vec3<f32>;';
+const WEATHER_F16_ALIASES_WGSL = 'enable f16;\nalias wf16 = f16;\nalias wvec3 = vec3<f16>;';
+
+/** Builds the composed WGSL source for `WeatherPass` (`useF16 = true` enables `shader-f16`). */
+export function buildWeatherShaderWgsl(useF16: boolean): string {
+  return composeWgsl(
+    useF16 ? WEATHER_F16_ALIASES_WGSL : WEATHER_F32_ALIASES_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    weatherBodyWgsl,
+  );
+}
+
+/** Full composed `f32` WGSL source for `WeatherPass`. */
+export const WEATHER_SHADER_WGSL = buildWeatherShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for `WeatherPass`. */
+export const WEATHER_SHADER_F16_WGSL = buildWeatherShaderWgsl(true);
 
 export { WEATHER_PASS_ORDER };
+
+export interface WeatherPassOptions {
+  /** Freeze rain/snow/dust fall & lightning animation for `prefers-reduced-motion: reduce`. */
+  readonly reducedMotion?: boolean;
+}
 
 export class WeatherPass implements RenderPass {
   readonly name = 'weather';
@@ -52,6 +73,9 @@ export class WeatherPass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #baseDesc: GPURenderPipelineDescriptor | null = null;
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(32).fill(null);
+  readonly #specPending: boolean[] = new Array(32).fill(false);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -61,6 +85,11 @@ export class WeatherPass implements RenderPass {
   #seedUnit = 0.5;
   #sampleOverride: WeatherRenderSample | null = null;
   #debugOverride: WeatherDebugOverride | null = null;
+  #coupledStorms = false;
+  #reducedMotion = false;
+  #usingF16 = false;
+  #pendingSpecCount = 0;
+  readonly #specWaiters = new Set<() => void>();
 
   readonly #uniforms = new Float32Array(WEATHER_UNIFORM_FLOATS);
   readonly #visual = createWeatherVisualState();
@@ -76,11 +105,46 @@ export class WeatherPass implements RenderPass {
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
 
-  constructor() {
+  constructor(opts: WeatherPassOptions = {}) {
+    this.#reducedMotion = opts.reducedMotion === true;
     this.#passDesc = {
       label: 'weather',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** Whether the active weather shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` static precipitation freeze is enabled. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` exact 0-byte precipitation freeze. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = reduced === true;
+  }
+
+  /** Number of async specialized pipeline variants currently compiling. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecCount;
+  }
+
+  /** Resolves once all in-flight specialized async pipeline compiles settle (or pass is destroyed). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#pendingSpecCount === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#specWaiters.add(resolve);
+    });
+  }
+
+  #notifySpecWaiters(): void {
+    if (this.#pendingSpecCount !== 0) return;
+    for (const resolve of this.#specWaiters) resolve();
+    this.#specWaiters.clear();
   }
 
   /** Pushes an external `WeatherSample` (e.g. from `@arcward/worldgen` `weatherInto`), or `null` to clear. */
@@ -93,15 +157,27 @@ export class WeatherPass implements RenderPass {
     this.#debugOverride = override;
   }
 
+  /** Enables or disables World-Coupled Living Storms mode (`?flags=weather-coupled`). */
+  setCoupledStorms(enabled: boolean): void {
+    this.#coupledStorms = Boolean(enabled);
+  }
+
+  /** True when World-Coupled Living Storms mode is active on this pass. */
+  get coupledStorms(): boolean {
+    return this.#coupledStorms;
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#seedUnit = weatherSeedUnit(ring.seed);
 
+    const hasF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'weather',
-      code: WEATHER_SHADER_WGSL,
+      label: hasF16 ? 'weather-f16' : 'weather',
+      code: hasF16 ? WEATHER_SHADER_F16_WGSL : WEATHER_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'weather',
@@ -147,8 +223,10 @@ export class WeatherPass implements RenderPass {
     });
 
     this.#device = device;
+    this.#usingF16 = hasF16;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
+    this.#baseDesc = desc;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
   }
@@ -164,8 +242,44 @@ export class WeatherPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) return;
+    const layout = this.#layout;
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !layout ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const rawW =
+      hifi.targets?.internalWidth !== undefined &&
+      Number.isFinite(hifi.targets.internalWidth) &&
+      hifi.targets.internalWidth >= 1
+        ? hifi.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifi.targets?.internalHeight !== undefined &&
+      Number.isFinite(hifi.targets.internalHeight) &&
+      hifi.targets.internalHeight >= 1
+        ? hifi.targets.internalHeight
+        : ctx.height;
+    if (!(Number.isFinite(rawW) && rawW > 0) || !(Number.isFinite(rawH) && rawH > 0)) {
+      return;
+    }
+
+    const shared = hifi.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const useShared = Boolean(shared?.encoder && sharedPipe);
+    if (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function')) {
+      return;
+    }
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
@@ -173,8 +287,9 @@ export class WeatherPass implements RenderPass {
     const rawAbsS = absS(ctx.view);
     const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const yawRad = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+    const pitchRad = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
 
     evaluateWeatherVisualInto(
       ring,
@@ -186,12 +301,17 @@ export class WeatherPass implements RenderPass {
       this.#sampleOverride,
       this.#debugOverride,
       this.#visual,
+      pitchRad,
+      this.#coupledStorms ? 1 : 0,
     );
 
+    const hasCoupledFront =
+      this.#visual.coupledStrength > 1e-4 && this.#visual.stormIntensity > 1e-4;
     if (
       this.#visual.precipRate <= 1e-4 &&
       this.#visual.wetSurface <= 1e-4 &&
-      this.#visual.lightningFlash <= 1e-4
+      this.#visual.lightningFlash <= 1e-4 &&
+      !hasCoupledFront
     ) {
       return;
     }
@@ -211,8 +331,6 @@ export class WeatherPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'weather',
         layout,
@@ -226,17 +344,30 @@ export class WeatherPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    const rate = this.#uniforms[1] ?? 0;
+    const rawKind = this.#uniforms[0] ?? 0;
+    const specKind = rate > 1e-4 ? Math.min(3, Math.max(0, Math.round(rawKind))) : 0;
+    const hasWet = (this.#uniforms[2] ?? 0) > 1e-4;
+    const hasFlash = (this.#uniforms[3] ?? 0) > 1e-4;
+
+    if (useShared && shared && sharedPipe) {
+      const isRoDepth = shared.hasDepth && shared.hasReadOnlyDepth === true;
+      const activePipe = this.#pipelineFor(
+        device,
+        specKind,
+        hasWet,
+        hasFlash,
+        isRoDepth,
+        sharedPipe,
+      );
       applySharedColorViewport(
         shared.encoder,
-        ctx.targets?.internalWidth,
-        ctx.targets?.internalHeight,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
         ctx.width,
         ctx.height,
       );
-      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setPipeline(activePipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
@@ -244,18 +375,85 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
+    const activePipe = this.#pipelineFor(device, specKind, hasWet, hasFlash, false, pipeline);
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(
+        rp,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      rp.setPipeline(activePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
+  }
+
+  #pipelineFor(
+    device: GPUDevice,
+    kind: number,
+    hasWet: boolean,
+    hasFlash: boolean,
+    isReadOnlyDepth: boolean,
+    fallback: GPURenderPipeline,
+  ): GPURenderPipeline {
+    const key =
+      (isReadOnlyDepth ? 16 : 0) | ((kind & 3) << 2) | (hasWet ? 2 : 0) | (hasFlash ? 1 : 0);
+    const cached = this.#specPipes[key];
+    if (cached) return cached;
+    const baseDesc = this.#baseDesc;
+    if (
+      !this.#specPending[key] &&
+      baseDesc?.fragment &&
+      typeof device.createRenderPipelineAsync === 'function'
+    ) {
+      this.#specPending[key] = true;
+      this.#pendingSpecCount++;
+      const token = this.#initToken;
+      const desc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: isReadOnlyDepth ? 'weather (ro-depth)' : 'weather',
+        ...(isReadOnlyDepth ? { depthStencil: READ_ONLY_DEPTH_STENCIL } : {}),
+        fragment: {
+          ...baseDesc.fragment,
+          constants: {
+            W_USE_SPEC: 1,
+            W_KIND: kind,
+            W_HAS_WET: hasWet ? 1 : 0,
+            W_HAS_FLASH: hasFlash ? 1 : 0,
+          },
+        },
+      };
+      device.createRenderPipelineAsync(desc).then(
+        (pipe) => {
+          if (token === this.#initToken) {
+            this.#specPipes[key] = pipe;
+            this.#specPending[key] = false;
+            this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+            this.#notifySpecWaiters();
+          }
+        },
+        () => {
+          if (token === this.#initToken) {
+            this.#specPending[key] = false;
+            this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+            this.#notifySpecWaiters();
+          }
+        },
+      );
+    }
+    return fallback;
   }
 
   destroy(): void {
@@ -264,12 +462,18 @@ export class WeatherPass implements RenderPass {
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#baseDesc = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(false);
+    this.#pendingSpecCount = 0;
+    this.#usingF16 = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#notifySpecWaiters();
   }
 }
 

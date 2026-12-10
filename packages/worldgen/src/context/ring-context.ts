@@ -8,6 +8,7 @@ import {
 } from '@arcward/content';
 import {
   CIRC_QUANTUM_M,
+  CYLINDER_CIRC_QUANTUM_M,
   floorMod,
   type MaterialId,
   type RingKey,
@@ -18,6 +19,11 @@ import { dcos } from '@arcward/detmath';
 import { fbm2, type Octaves } from '@arcward/noise';
 import { ringKey } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
+import {
+  calibrateSeaOffsetWasm,
+  sampleProvinceBatchWasm,
+  sampleProvinceWasm,
+} from './wasm/runtime.ts';
 
 /** Sea level in M1: h <= 0 is submerged seabed (water), h > 0 is dry land. */
 export const SEA_LEVEL_M = 0;
@@ -338,6 +344,17 @@ function calibrateSeaOffset(
   builderBandAmp: number,
   builderOctaves: Octaves,
 ): number {
+  const wasmOffset = calibrateSeaOffsetWasm(
+    oceanFraction,
+    calSeed,
+    builderSeed,
+    builderPeriodS,
+    builderSkew,
+    builderBandPhase,
+    builderBandAmp,
+  );
+  if (wasmOffset !== null) return wasmOffset;
+
   const ns = 64;
   const nu = 17;
   const samples = new Float64Array(ns * nu);
@@ -401,7 +418,9 @@ export function ringContext(spec: RingSpec): RingContext {
     throw new RangeError('ringContext: spec.gen must be a non-empty string');
   }
   const c = spec.circumferenceM;
-  const quanta = c / CIRC_QUANTUM_M;
+  const isCylinder = spec.ends === 'caps';
+  const quantumM = isCylinder ? CYLINDER_CIRC_QUANTUM_M : CIRC_QUANTUM_M;
+  const quanta = c / quantumM;
   const tilesAround0 = c / TILE_BASE_M;
   if (
     !Number.isFinite(c) ||
@@ -410,7 +429,7 @@ export function ringContext(spec: RingSpec): RingContext {
     !Number.isSafeInteger(tilesAround0)
   ) {
     throw new RangeError(
-      `ringContext: circumference ${c} m must be a positive safe-integer multiple of CIRC_QUANTUM_M (${CIRC_QUANTUM_M})`,
+      `ringContext: circumference ${c} m must be a positive safe-integer multiple of ${isCylinder ? 'CYLINDER_CIRC_QUANTUM_M' : 'CIRC_QUANTUM_M'} (${quantumM})`,
     );
   }
   if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
@@ -435,7 +454,9 @@ export function ringContext(spec: RingSpec): RingContext {
   const builderBandPhase = toUnit(hash2(builderParamSeed, 2, 0)) * TWO_PI;
   const builderBandAmp = 0.16 + toUnit(hash2(builderParamSeed, 3, 0)) * 0.2;
 
-  const builderCellM = Math.max(32768, spec.widthM * 0.5);
+  const builderCellM = isCylinder
+    ? Math.max(4096, Math.min(32768, spec.widthM * 0.25))
+    : Math.max(32768, spec.widthM * 0.5);
   const builderPeriodS = Math.max(4, Math.min(4096, Math.round(c / builderCellM)));
   const builderOctaves: Octaves = {
     octaves: BUILDER_OCTAVE_COUNT,
@@ -586,6 +607,10 @@ export function sampleProvinceInto(
     return;
   }
 
+  if (sampleProvinceWasm(ctx.provinceSeed, rawPeriodS, cdf, styles, sNorm, uNorm, out)) {
+    return;
+  }
+
   const periodS = Math.min(MAX_PROVINCE_PERIOD_S, Math.floor(rawPeriodS));
   const safeSNorm = Number.isFinite(sNorm) ? sNorm : 0;
   const safeUNorm = Number.isFinite(uNorm) ? uNorm : 0;
@@ -691,6 +716,68 @@ export function sampleProvinceInto(
   out.heightAmplitudeM = amp;
   out.ridgeWeight = ridge;
   out.count = count;
+}
+
+const batchScratchBlend = createProvinceBlend();
+
+/**
+ * Evaluate a batch of `(sNorms[i], uNorms[i])` province partition queries into preallocated
+ * output arrays, using the WASM kernel when available and falling back transparently to TS.
+ */
+export function sampleProvinceBatch(
+  ctx: RingContext,
+  sNorms: Float64Array,
+  uNorms: Float64Array,
+  count: number,
+  outDominant: Int32Array,
+  outCellS: Int32Array,
+  outCellU: Int32Array,
+  outAmp: Float64Array,
+  outRidge: Float64Array,
+): void {
+  if (!(count > 0)) return;
+  const n = Math.min(
+    count,
+    sNorms.length,
+    uNorms.length,
+    outDominant.length,
+    outCellS.length,
+    outCellU.length,
+    outAmp.length,
+    outRidge.length,
+  );
+  if (n <= 0) return;
+  if (
+    ctx &&
+    Number.isFinite(ctx.provincePeriodS) &&
+    ctx.provincePeriodS >= 1 &&
+    ctx.provinceStyles?.length > 0 &&
+    ctx.provinceCdf?.length > 0 &&
+    sampleProvinceBatchWasm(
+      ctx.provinceSeed,
+      ctx.provincePeriodS,
+      ctx.provinceCdf,
+      ctx.provinceStyles,
+      sNorms,
+      uNorms,
+      n,
+      outDominant,
+      outCellS,
+      outCellU,
+      outAmp,
+      outRidge,
+    )
+  ) {
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    sampleProvinceInto(ctx, sNorms[i] as number, uNorms[i] as number, batchScratchBlend);
+    outDominant[i] = batchScratchBlend.dominantIndex;
+    outCellS[i] = batchScratchBlend.cellS;
+    outCellU[i] = batchScratchBlend.cellU;
+    outAmp[i] = batchScratchBlend.heightAmplitudeM;
+    outRidge[i] = batchScratchBlend.ridgeWeight;
+  }
 }
 
 /** Convenience wrapper returning a freshly allocated ProvinceBlend at `(ts0, s, u)`. */

@@ -8,6 +8,7 @@
 import { h, setAttr, uid } from '../../dom.ts';
 import {
   BOTTOM_CENTRE_PANEL_IDS,
+  classifyPhonePanel,
   isPortrait,
   MENU_PANEL_IDS,
   PHONE_CSS,
@@ -20,6 +21,38 @@ export const MOBILE_MENU_PANEL_ID = 'mobile-menu';
 export const MOBILE_MENU_STYLE_ID = 'aw-mobile-menu-style';
 
 export const MOBILE_MENU_CSS = `${PHONE_CSS}
+.aw-panel.aw-p-mobile-menu[hidden],
+html.aw-clean .aw-panel.aw-p-mobile-menu,
+body.aw-clean .aw-panel.aw-p-mobile-menu,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mobile-menu,
+.aw-ui.aw-clean .aw-panel.aw-p-mobile-menu,
+html.aw-clean .aw-ui.aw-phone dialog.aw-sheet,
+body.aw-clean .aw-ui.aw-phone dialog.aw-sheet,
+body:has(.aw-ui.aw-clean) .aw-ui.aw-phone dialog.aw-sheet,
+.aw-ui.aw-clean.aw-phone dialog.aw-sheet {
+  display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
+:where(body:has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
+  max-height: calc(100dvh - 328px);
+}
 .aw-ui.aw-phone .aw-menu-btn:focus-visible,
 .aw-ui.aw-phone .aw-sheet-close:focus-visible,
 .aw-ui.aw-phone .aw-sheet button:focus-visible,
@@ -32,9 +65,9 @@ export const MOBILE_MENU_CSS = `${PHONE_CSS}
   .aw-ui.aw-phone .aw-sheet,
   .aw-ui.aw-phone .aw-sheet *,
   .aw-ui.aw-phone .aw-menu-btn {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
@@ -45,17 +78,39 @@ export const MOBILE_MENU_CSS = `${PHONE_CSS}
     border: 2px solid CanvasText;
   }
   .aw-ui.aw-phone .aw-menu-btn,
+  .aw-ui.aw-phone .aw-menu-btn:hover:not(:disabled),
   .aw-ui.aw-phone .aw-sheet-close,
-  .aw-ui.aw-phone .aw-p-quality button {
+  .aw-ui.aw-phone .aw-sheet-close:hover:not(:disabled),
+  .aw-ui.aw-phone .aw-p-quality button,
+  .aw-ui.aw-phone .aw-p-quality button:hover:not(:disabled),
+  .aw-ui.aw-phone .aw-sheet button,
+  .aw-ui.aw-phone .aw-sheet button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 2px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-ui.aw-phone .aw-p-quality button[aria-pressed="true"] {
+  .aw-ui.aw-phone .aw-p-quality button[aria-pressed="true"],
+  .aw-ui.aw-phone .aw-p-quality button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-ui.aw-phone .aw-menu-btn:disabled,
+  .aw-ui.aw-phone .aw-sheet-close:disabled,
+  .aw-ui.aw-phone .aw-p-quality button:disabled,
+  .aw-ui.aw-phone .aw-sheet button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui.aw-phone .aw-sheet input,
+  .aw-ui.aw-phone .aw-sheet select {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
   }
   .aw-ui.aw-phone .aw-menu-btn:focus-visible,
   .aw-ui.aw-phone .aw-sheet-close:focus-visible,
@@ -235,13 +290,15 @@ const panel: Panel = {
     const moved: Moved[] = [];
     const panelEl = (id: string) =>
       host.querySelector<HTMLElement>(`.aw-area > [data-panel="${id}"]`);
-    const move = (id: string, into: HTMLElement) => {
-      const p = panelEl(id);
-      if (!p) return;
+    const moveEl = (p: HTMLElement | null, id: string, into: HTMLElement) => {
+      if (!p || p.parentElement === into) return;
       const mark = doc.createComment(`aw-phone:${id}`);
       p.replaceWith(mark);
       into.append(p);
       moved.push({ el: p, mark });
+    };
+    const move = (id: string, into: HTMLElement) => {
+      moveEl(panelEl(id), id, into);
     };
 
     /** A first-run notice (the privacy card) is waiting inside the closed sheet. */
@@ -349,6 +406,16 @@ const panel: Panel = {
       for (const id of MENU_PANEL_IDS) {
         if (id === 'telemetry-notice') body.append(qualityPanel);
         move(id, body);
+      }
+      // Dynamically fold any remaining M2–M6 or opt-in panels into the sheet so none
+      // can intrude into the landscape/portrait thumb zones.
+      if (typeof host.querySelectorAll === 'function') {
+        for (const extra of host.querySelectorAll<HTMLElement>('.aw-area > [data-panel]')) {
+          const id = extra.dataset?.panel ?? extra.getAttribute?.('data-panel') ?? '';
+          if (classifyPhonePanel(id) === 'sheet') {
+            moveEl(extra, id, body);
+          }
+        }
       }
       if (!qualityPanel.isConnected) body.append(qualityPanel);
       syncQuality();

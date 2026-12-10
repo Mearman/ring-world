@@ -27,19 +27,26 @@ import {
 function go(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   const path = formatAddress(a);
   if (api.navigate) api.navigate(path);
-  else (win ?? globalThis).location.assign(path);
+  else (win ?? globalThis).location?.assign(path);
 }
 
 function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
   setTourStored(true);
   const path = formatTourPath(a);
   if (api.navigate) api.navigate(path);
-  else (win ?? globalThis).location.assign(path);
+  else (win ?? globalThis).location?.assign(path);
 }
 
 export const RING_PICKER_STYLE_ID = 'aw-ring-picker-style';
 
 export const RING_PICKER_CSS = `
+.aw-panel.aw-p-ring-picker[hidden],
+html.aw-clean .aw-panel.aw-p-ring-picker,
+body.aw-clean .aw-panel.aw-p-ring-picker,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
+.aw-ui.aw-clean .aw-panel.aw-p-ring-picker {
+  display: none;
+}
 .aw-p-ring-picker .aw-keep-view-row {
   gap: 0.35em;
   align-items: center;
@@ -98,25 +105,46 @@ export const RING_PICKER_CSS = `
   .aw-p-ring-picker,
   .aw-p-ring-picker *,
   .aw-p-ring-picker input.aw-keep-view::before {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-ring-picker {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
   .aw-p-ring-picker button,
-  .aw-p-ring-picker select {
+  .aw-p-ring-picker button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-ring-picker button[aria-pressed="true"] {
+  .aw-p-ring-picker select {
+    forced-color-adjust: auto;
+    border: 1px solid FieldText;
+    background: Field;
+    color: FieldText;
+  }
+  .aw-p-ring-picker button[aria-pressed="true"],
+  .aw-p-ring-picker button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
-  .aw-p-ring-picker input.aw-keep-view::before {
+  .aw-p-ring-picker button:disabled,
+  .aw-p-ring-picker select:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-ring-picker input.aw-keep-view::before,
+  .aw-p-ring-picker input.aw-keep-view:hover:not(:disabled)::before {
     background: Canvas;
     border-color: ButtonText;
   }
@@ -253,14 +281,17 @@ const panel: Panel = {
       );
       btn.addEventListener('click', () => {
         if (destroyed) return;
+        const addr = state.address;
         goTour(
           api,
           {
             ring: state.ring.name,
-            overrides: { ringClass: state.ring.ringClass },
+            ...(addr?.shared ? { shared: true } : {}),
+            ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
+            overrides: { ...(addr?.overrides ?? {}), ringClass: state.ring.ringClass },
             look: [...v.look],
             t: state.dayFraction,
-            flags: state.address.flags,
+            flags: addr?.flags ?? [],
           },
           win,
         );
@@ -473,8 +504,9 @@ const panel: Panel = {
       tourBtn.setAttribute('aria-expanded', tourOpen ? 'true' : 'false');
       tourBox.hidden = !tourOpen;
       if (!tourOpen) return;
-      setText(tourStepEl, tourStepLabel(api.presets, state.ring.ringClass, state.address.look));
-      const activeView = detectTourView(state.address.look);
+      const look = state.address?.look;
+      setText(tourStepEl, tourStepLabel(api.presets, state.ring.ringClass, look));
+      const activeView = detectTourView(look);
       for (const [id, btn] of viewButtons) {
         btn.setAttribute('aria-pressed', id === activeView ? 'true' : 'false');
       }
@@ -488,14 +520,17 @@ const panel: Panel = {
       if (destroyed) return;
       const next = adjacentTourPreset(api.presets, state.ring.ringClass, delta);
       if (!next) return;
+      const addr = state.address;
       goTour(
         api,
         {
           ring: state.ring.name,
+          ...(addr?.shared ? { shared: true } : {}),
+          ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
           overrides: { ringClass: next.id },
-          look: state.address.look ?? [0, 40],
+          look: addr?.look ?? [0, 40],
           t: state.dayFraction,
-          flags: state.address.flags,
+          flags: addr?.flags ?? [],
         },
         win,
       );
@@ -543,7 +578,7 @@ const panel: Panel = {
       const g = computeOrreryGeometry(
         state.ring,
         state.dayFraction,
-        state.address.look,
+        state.address?.look,
         formatLength,
       );
       sightRay.setAttribute('x1', g.observerX.toFixed(1));
@@ -571,9 +606,14 @@ const panel: Panel = {
     });
 
     const fillOptions = () => {
-      const opts = api.presets.map((p) => h('option', { value: p.id }, p.name));
+      const presets = Array.isArray(api.presets)
+        ? api.presets.filter(
+            (p) => p != null && typeof p.id === 'string' && typeof p.name === 'string',
+          )
+        : [];
+      const opts = presets.map((p) => h('option', { value: p.id }, p.name));
       // A ring whose class is not a preset (a typed override) still shows what it is.
-      if (!api.presets.some((p) => p.id === state.ring.ringClass)) {
+      if (!presets.some((p) => p.id === state.ring.ringClass)) {
         opts.unshift(h('option', { value: state.ring.ringClass }, state.ring.ringClass));
       }
       select.replaceChildren(...opts);
@@ -590,12 +630,15 @@ const panel: Panel = {
         api.switchPreset(select.value, { preserveView: true });
         return;
       }
+      const addr = state.address;
       go(
         api,
         {
           ring: state.ring.name,
+          ...(addr?.shared ? { shared: true } : {}),
+          ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
           overrides: { ringClass: select.value },
-          flags: state.address.flags,
+          flags: addr?.flags ?? [],
         },
         win,
       );
@@ -607,7 +650,7 @@ const panel: Panel = {
         {
           ring: randomRingName(api.random ?? Math.random),
           overrides: {},
-          flags: state.address.flags,
+          flags: state.address?.flags ?? [],
         },
         win,
       );

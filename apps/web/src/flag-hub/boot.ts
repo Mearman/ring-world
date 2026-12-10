@@ -2,13 +2,14 @@
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
   buildWebEntries,
   WEB_FLAG_HUB_CONTROLS,
   WEB_FLAG_HUB_ENTRIES,
   WEB_FLAG_HUB_PRESETS,
 } from './presets.ts';
+import { attachFlagHubSearchEnhancer } from './search.ts';
 import {
   FLAG_HUB_APPLY_EVENT,
   FLAG_HUB_EVENT,
@@ -31,6 +32,7 @@ export interface FlagHubController {
   setOpen(open: boolean): void;
   refresh(): FlagHubDetail;
   applyFlags(flags: readonly string[], keepHub?: boolean): string;
+  getActiveFlagsUrl(): string;
   stop(): void;
 }
 
@@ -41,6 +43,7 @@ export interface AttachFlagHubOptions {
   readonly entries?: FlagHubDetail['entries'];
   readonly presets?: FlagHubDetail['presets'];
   readonly controls?: FlagHubDetail['controls'];
+  readonly copyText?: (text: string) => boolean | Promise<boolean>;
   readonly navigate?: (url: string) => void;
 }
 
@@ -53,34 +56,157 @@ function safeCall(fn: (() => void) | undefined): void {
   }
 }
 
-/** Guards `Shift+F` against unshifted `KeyF` (Fly mode), IME, modifiers, inputs, Shadow DOM, dialogs, and `.aw-clean`. */
-export function shouldIgnoreFlagHubHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
-  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.code !== 'KeyF') return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
+const NO_ACTIVE_DOC = { activeElement: null } as unknown as Document;
+
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isFlagHubCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  if (isCleanViewActive(doc)) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
+  return false;
+}
+
+function isEditableTargetIsolated(
+  ev: KeyboardEvent,
+  doc: Document,
+  ownDialog: Element | null = null,
+): boolean {
+  const composedFirst = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : null;
   if (
-    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-    isEditableKeyTarget(doc.activeElement)
+    isEditableKeyTarget(ev.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC)
   ) {
     return true;
   }
+  const active = doc.activeElement;
+  if (!active) return false;
+  if (ownDialog && typeof ownDialog.contains === 'function') {
+    try {
+      if (!ownDialog.contains(active as Node)) return false;
+    } catch {
+      // Ignore stub Node errors.
+    }
+  }
+  return isEditableKeyTarget(active, NO_ACTIVE_DOC);
+}
+
+/** Guards `Shift+F` against unshifted `KeyF` (Fly mode), IME, modifiers, inputs, Shadow DOM, dialogs, and `.aw-clean`. */
+export function shouldIgnoreFlagHubHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.code !== 'KeyF') return true;
+  if (isEditableTargetIsolated(e, doc, null)) return true;
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (isFlagHubCleanViewActive(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null ||
-        doc.querySelector('.aw-ui[hidden]') != null
-      ) {
+      if (doc.querySelector('.aw-ui[hidden]') != null) {
         return true;
       }
     } catch {
       // Ignore querySelector failures on minimal stub documents.
     }
+  }
+  return false;
+}
+
+function queryFlagHubDialog(doc: Document | undefined): Element | null {
+  if (!doc || typeof doc.querySelector !== 'function') return null;
+  try {
+    return doc.querySelector('dialog.aw-flaghub-dialog');
+  } catch {
+    return null;
+  }
+}
+
+function isFlagHubDialogOpen(doc: Document | undefined, fallbackOpen: boolean): boolean {
+  const dlg = queryFlagHubDialog(doc);
+  if (!dlg) return fallbackOpen;
+  try {
+    const asDialog = dlg as HTMLDialogElement;
+    if (typeof asDialog.open === 'boolean' && asDialog.open) return true;
+    if (typeof dlg.hasAttribute === 'function' && dlg.hasAttribute('open')) return true;
+    return false;
+  } catch {
+    return fallbackOpen;
+  }
+}
+
+function hasHigherOpenModal(doc: Document, ownDialog: Element | null): boolean {
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('dialog[open]:not(.aw-flaghub-dialog)') != null) {
+        return true;
+      }
+    } catch {
+      // Ignore selector failures on minimal stubs.
+    }
+  }
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const modals = doc.querySelectorAll('[aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < modals.length; i++) {
+        const el = modals[i];
+        if (!el) continue;
+        if (ownDialog && (el === ownDialog || ownDialog.contains?.(el))) continue;
+        return true;
+      }
+      return false;
+    } catch {
+      // Fall back to querySelector below.
+    }
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const modal = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      if (modal && (!ownDialog || modal !== ownDialog)) {
+        return true;
+      }
+    } catch {
+      // Ignore selector failures on minimal stubs.
+    }
+  }
+  return false;
+}
+
+function isSearchInputElement(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false;
+  try {
+    const raw = node as {
+      readonly nodeType?: unknown;
+      readonly parentElement?: unknown;
+      readonly classList?: { contains?(token: string): boolean } | null;
+    };
+    const el =
+      raw.nodeType === 3 && raw.parentElement && typeof raw.parentElement === 'object'
+        ? (raw.parentElement as {
+            readonly classList?: { contains?(token: string): boolean } | null;
+          })
+        : raw;
+    return (
+      typeof el.classList?.contains === 'function' &&
+      el.classList.contains('aw-flaghub-search-input')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isFlagHubSearchInputTarget(ev: KeyboardEvent, doc: Document): boolean {
+  try {
+    if (isSearchInputElement(ev.target)) return true;
+    if (typeof ev.composedPath === 'function') {
+      const path = ev.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isSearchInputElement(path[i])) return true;
+        }
+      }
+    }
+    if (isSearchInputElement(doc.activeElement)) return true;
+  } catch {
+    // Ignore throwing event/document stubs.
   }
   return false;
 }
@@ -126,6 +252,44 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
 
   let stopped = false;
   let open = false;
+  let observedDialog: Element | null = null;
+  let latestEntries = safeOpts.entries ?? WEB_FLAG_HUB_ENTRIES;
+  let latestActiveCount = 0;
+  let latestUrlPreview = '';
+
+  const buildShareableFlagsUrl = (): string => {
+    const rel = latestUrlPreview || '/';
+    const rawOrigin = win?.location?.origin;
+    const origin =
+      typeof rawOrigin === 'string' && /^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(rawOrigin.trim())
+        ? rawOrigin.trim().replace(/\/+$/, '')
+        : '';
+    return origin && rel.startsWith('/') ? `${origin}${rel}` : rel;
+  };
+
+  const searchEnhancer = attachFlagHubSearchEnhancer(doc, () => latestEntries ?? [], {
+    getActiveCount: () => latestActiveCount,
+    getShareUrl: buildShareableFlagsUrl,
+    copyText: safeOpts.copyText,
+    win,
+  });
+
+  const onDialogClose = (): void => {
+    if (stopped) return;
+    open = false;
+  };
+
+  function syncDialogCloseListener(): void {
+    const dlg = queryFlagHubDialog(doc);
+    if (dlg === observedDialog) return;
+    if (observedDialog && typeof observedDialog.removeEventListener === 'function') {
+      safeCall(() => observedDialog?.removeEventListener('close', onDialogClose));
+    }
+    observedDialog = dlg;
+    if (observedDialog && typeof observedDialog.addEventListener === 'function') {
+      safeCall(() => observedDialog?.addEventListener('close', onDialogClose));
+    }
+  }
 
   if (safeOpts.availableFlags === undefined) {
     void import('../skeleton/flags.ts').then(
@@ -181,13 +345,17 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
           }
         : undefined,
     );
+    const entries =
+      safeOpts.entries ?? (catalog.length > 0 ? buildWebEntries(catalog) : WEB_FLAG_HUB_ENTRIES);
+    latestEntries = entries;
+    latestActiveCount = activeFlags.length;
+    latestUrlPreview = urlPreview;
     return {
       active: true,
       visible: open,
       activeFlags,
       availableFlags,
-      entries:
-        safeOpts.entries ?? (catalog.length > 0 ? buildWebEntries(catalog) : WEB_FLAG_HUB_ENTRIES),
+      entries,
       presets: safeOpts.presets ?? WEB_FLAG_HUB_PRESETS,
       controls: safeOpts.controls ?? WEB_FLAG_HUB_CONTROLS,
       urlPreview,
@@ -197,6 +365,8 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   function refresh(): FlagHubDetail {
     const detail = buildDetail();
     if (doc) emitEvent(doc, FLAG_HUB_EVENT, detail);
+    syncDialogCloseListener();
+    searchEnhancer.sync();
     return detail;
   }
 
@@ -246,14 +416,55 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {
-    if (stopped || !doc || shouldIgnoreFlagHubHotkey(ev, doc)) return;
+    if (stopped || !doc || !ev) return;
+    syncDialogCloseListener();
+    const currentlyOpen = isFlagHubDialogOpen(doc, open);
+    if (!currentlyOpen && open) {
+      open = false;
+    }
+
+    const isEscape = ev.code === 'Escape' || ev.key === 'Escape';
+    if (currentlyOpen && isEscape) {
+      if (
+        ev.defaultPrevented ||
+        ev.repeat ||
+        ev.isComposing ||
+        ev.keyCode === 229 ||
+        ev.altKey ||
+        ev.ctrlKey ||
+        ev.metaKey ||
+        ev.shiftKey
+      ) {
+        return;
+      }
+      if (isFlagHubCleanViewActive(doc)) return;
+      if (hasHigherOpenModal(doc, observedDialog)) return;
+
+      const isSearchTarget = isFlagHubSearchInputTarget(ev, doc);
+      if (isSearchTarget) {
+        if (searchEnhancer.query.trim().length > 0) {
+          ev.preventDefault();
+          searchEnhancer.setQuery('');
+          return;
+        }
+        ev.preventDefault();
+        setOpen(false);
+        return;
+      }
+
+      if (isEditableTargetIsolated(ev, doc, observedDialog)) return;
+      ev.preventDefault();
+      setOpen(false);
+      return;
+    }
+    if (shouldIgnoreFlagHubHotkey(ev, doc)) return;
     ev.preventDefault();
-    setOpen(!open);
+    setOpen(!currentlyOpen);
   };
 
   doc?.addEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener);
-  win?.addEventListener('keydown', onKeyDown as EventListener);
+  win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   const offRing = app?.onRingChange?.(() => {
     if (!stopped) refresh();
@@ -263,19 +474,28 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
 
   return {
     get open() {
-      return open;
+      if (stopped) return false;
+      const live = isFlagHubDialogOpen(doc, open);
+      if (!live && open) open = false;
+      return live;
     },
     setOpen,
     refresh,
     applyFlags,
+    getActiveFlagsUrl: buildShareableFlagsUrl,
     stop() {
       if (stopped) return;
       stopped = true;
       open = false;
+      if (observedDialog && typeof observedDialog.removeEventListener === 'function') {
+        safeCall(() => observedDialog?.removeEventListener('close', onDialogClose));
+      }
+      observedDialog = null;
+      safeCall(() => searchEnhancer.stop());
       safeCall(offRing);
       safeCall(() => doc?.removeEventListener(FLAG_HUB_READY_EVENT, onReady as EventListener));
       safeCall(() => doc?.removeEventListener(FLAG_HUB_APPLY_EVENT, onApply as EventListener));
-      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
       if (doc) {
         emitEvent(doc, FLAG_HUB_EVENT, {
           active: false,

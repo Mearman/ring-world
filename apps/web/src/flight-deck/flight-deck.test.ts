@@ -10,7 +10,7 @@ import {
   formatSigned,
   stepBoostCharge01,
 } from './telemetry.ts';
-import { createFlightDeckUi } from './ui.ts';
+import { createFlightDeckUi, FLIGHT_DECK_CSS } from './ui.ts';
 
 function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
   return {
@@ -441,12 +441,17 @@ describe('flight-deck UI, SVG ADI & #5106 accessibility (#736, #1844)', () => {
     const css = style?.textContent ?? '';
     expect(css).not.toContain('.aw-ui[hidden]');
     expect(css).not.toContain('!important');
-    expect(css).toContain('html.aw-clean .aw-ui');
-    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-ui');
+    expect(css).toContain('html.aw-clean .aw-flight-deck');
+    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-flight-deck');
+    expect(css).toContain('left: 50%');
+    expect(css).toContain('bottom: 12px');
+    expect(css).toContain('transform: translateX(-50%)');
     expect(css).toContain(':focus-visible');
     expect(css).toContain('@media (forced-colors: active)');
     expect(css).toContain('Highlight');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(ui.root.className).toBe('aw-flight-deck');
+    expect(ui.root.getAttribute('data-panel')).toBe('flight-deck');
 
     const svgs = (ui.root as unknown as FakeEl).querySelectorAll('svg');
     expect(svgs).toHaveLength(1);
@@ -468,6 +473,50 @@ describe('flight-deck UI, SVG ADI & #5106 accessibility (#736, #1844)', () => {
     });
     ui.update(sample);
     expect(ui.root.textContent).toContain('100.5 m/s');
+
+    // Unmounted zeroed craft telemetry (tier: 'none', airDensity: 0) falls back to atmospheric spec density,
+    // and leaving vacuum status clears the stale vacuum status line cleanly.
+    const unmountedOnFoot = computeFlightDeckTelemetry({
+      spec: makeSpec(),
+      pos: { ts0: 0, s: 0, u: 0, h: 300 },
+      look: [0, 0],
+      dtS: 0,
+      profile: 'walk',
+      craft: {
+        tier: 'none',
+        mounted: false,
+        speedMps: 0,
+        velS: 0,
+        velU: 0,
+        velH: 0,
+        altAglM: 1,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: true,
+        airDensity: 0,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      } as unknown as CraftTelemetry,
+    });
+    expect(unmountedOnFoot.status).toBe('nominal');
+    expect(unmountedOnFoot.airDensity).toBeGreaterThan(0.9);
+
+    ui.update(
+      computeFlightDeckTelemetry({
+        spec: makeSpec({ atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 } }),
+        pos: { ts0: 0, s: 0, u: 0, h: 300 },
+        look: [0, 0],
+        dtS: 0,
+        profile: 'ship',
+      }),
+    );
+    expect(statuses[0]?.textContent).toContain('Vacuum regime');
+    ui.update({ ...sample, status: 'boost', statusLabel: 'BOOST ACTIVE', boostActive: true });
+    expect(statuses[0]?.textContent).toContain('Boost active');
+    ui.update(sample);
+    expect(statuses[0]?.textContent).toContain('Flight telemetry deck open');
 
     // keydown isolation: WASD stopped, Escape / Alt+Shift+F / plain H propagate
     let propCount = 0;
@@ -690,5 +739,93 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
       (globalThis as { document?: Document }).document = prevDoc;
       (globalThis as { window?: Window }).window = prevWin;
     }
+  });
+
+  it('computes altitude-tapered gravity, Coriolis, and microgravity envelope inside closed O’Neill cylinders (#2219)', () => {
+    const islandThree = makeSpec({
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 262_144,
+      gravityG: 1,
+      spinMps: Math.sqrt(9.80665 * 3_200),
+      rimWallHeightM: 0,
+    });
+
+    // Open ring remains strictly non-cylinder with null axial metadata
+    const openTelemetry = computeFlightDeckTelemetry({
+      spec: makeSpec(),
+      pos: { ts0: 0, s: 0, u: 0, h: 1_600 },
+      look: [0, 0],
+    });
+    expect(openTelemetry.isCylinder).toBe(false);
+    expect(openTelemetry.cylinderAxisRadiusM).toBeNull();
+    expect(openTelemetry.microgravityZone).toBeNull();
+    expect(openTelemetry.effectiveG).toBeCloseTo(1, 3);
+
+    // At hull floor (h = 0): full 1.0 g, r = 3,200 m, surface zone
+    const floorT = computeFlightDeckTelemetry({
+      spec: islandThree,
+      pos: { ts0: 0, s: 0, u: 0, h: 0 },
+      look: [Math.PI / 2, 0],
+    });
+    expect(floorT.isCylinder).toBe(true);
+    expect(floorT.cylinderAxisRadiusM).toBeCloseTo(3_200, 1);
+    expect(floorT.effectiveG).toBeCloseTo(1, 3);
+    expect(floorT.microgravityZone).toBe('surface');
+    expect(floorT.status).toBe('nominal');
+
+    // Halfway to the spin axis (h = 1,600 m): 0.5 g, r = 1,600 m, exact cylinder Coriolis
+    const midT = computeFlightDeckTelemetry({
+      spec: islandThree,
+      pos: { ts0: 0, s: 20, u: 0, h: 1_600 },
+      prevPos: { ts0: 0, s: 0, u: 0, h: 1_590 },
+      dtS: 1,
+      look: [0, 0],
+    });
+    expect(midT.isCylinder).toBe(true);
+    expect(midT.cylinderAxisRadiusM).toBeCloseTo(1_600, 1);
+    expect(midT.effectiveG).toBeGreaterThan(0.5); // spinward +20 m/s increases weight above 0.5 g
+    expect(midT.effectiveG).toBeLessThan(0.75);
+    expect(midT.coriolisSpinwardMps2).toBeGreaterThan(2); // 2 * omega * 20 m/s (~2.21 m/s^2)
+    expect(midT.coriolisTotalMps2).toBeGreaterThan(midT.coriolisSpinwardMps2);
+
+    // Near central spin axis (h = 3,000 m, r = 200 m -> ~0.0625 g): MICROGRAVITY / AXIS without stall
+    const axisT = computeFlightDeckTelemetry({
+      spec: islandThree,
+      pos: { ts0: 0, s: 4, u: 0, h: 3_000 },
+      prevPos: { ts0: 0, s: 0, u: 0, h: 3_000 },
+      dtS: 1,
+      look: [Math.PI / 2, 0],
+      profile: 'flycycle',
+    });
+    expect(axisT.isCylinder).toBe(true);
+    expect(axisT.cylinderAxisRadiusM).toBeCloseTo(200, 1);
+    expect(axisT.effectiveG).toBeLessThan(0.15);
+    expect(axisT.status).toBe('microgravity');
+    expect(axisT.statusLabel).toBe('MICROGRAVITY / AXIS');
+
+    const env = createFakeEnv();
+    const ui = createFlightDeckUi({ doc: env.doc });
+    ui.setVisible(true);
+    ui.update(axisT);
+    expect(ui.root.textContent).toContain('MICROGRAVITY / AXIS');
+    expect(ui.root.textContent).toContain('AXIS r 200 m');
+    expect(ui.root.textContent).toContain('Microgravity axis corridor');
+    ui.destroy();
+  });
+
+  it('yields above bare-/ audio-captions and toasts with 4-selector Clean View parity and zero !important', () => {
+    expect(FLIGHT_DECK_CSS).not.toContain('!important');
+    expect(FLIGHT_DECK_CSS).toContain(
+      ':where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck',
+    );
+    expect(FLIGHT_DECK_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck',
+    );
+    expect(FLIGHT_DECK_CSS).toContain('body.aw-clean .aw-flight-deck');
+    expect(FLIGHT_DECK_CSS).toContain('.aw-ui.aw-clean .aw-flight-deck');
   });
 });

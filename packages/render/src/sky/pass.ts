@@ -13,12 +13,19 @@ import {
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { obs } from '@arcward/obs';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
-import { clampSkyBasinHeightM, writeSkyCameraUniforms } from './geometry.ts';
+import {
+  clampSkyBasinHeightM,
+  SKY_FRUSTUM_PLATES_BIT,
+  SKY_FRUSTUM_WALL_BIT,
+  skyFrustumVisibilityMask,
+  writeSkyCameraUniforms,
+} from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
+import { isCappedCylinder, SKY_ENDCAP_WGSL } from './oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
@@ -42,8 +49,21 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
  */
 export const SKY_PASS_ORDER = 260;
 
-/** Full composed WGSL source for the sky pass. */
-export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
+/** Hue-preserving HDR radiance cap enforced on sky disc, corona, glare, and horizon output. */
+export const SKY_HDR_CAP = 42.0;
+
+/** Builds the complete sky WGSL module, optionally enabling hardware `shader-f16` (`enable f16;`). */
+export function buildSkyShaderWgsl(useF16 = false): string {
+  const body = useF16 ? skyBodyWgsl.replace('alias hf = f32;', 'alias hf = f16;') : skyBodyWgsl;
+  const full = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${body}`;
+  return useF16 ? `enable f16;\n${full}` : full;
+}
+
+/** Full composed `f32` WGSL source for the sky pass. */
+export const SKY_SHADER_WGSL = buildSkyShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for the sky pass. */
+export const SKY_SHADER_F16_WGSL = buildSkyShaderWgsl(true);
 
 const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
@@ -142,14 +162,27 @@ export function skyLightKindForRing(ring: RingSpec): SkyLightKindIndex {
   }
 }
 
+export interface SkyPassOptions {
+  /** Freeze dynamic sky time (plate motion, orbital sun drift, starfield spin, flicker) for `prefers-reduced-motion` (default false). */
+  reducedMotion?: boolean;
+}
+
 export class SkyPass implements RenderPass {
   readonly name = 'sky';
   readonly order = SKY_PASS_ORDER;
 
+  #reducedMotion: boolean;
+  #usingF16 = false;
+  readonly #pendingPrewarm = new Set<Promise<void>>();
   #device: GPUDevice | null = null;
   #shaderModule: GPUShaderModule | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
   #pipelines: (GPURenderPipeline | null)[] = [null, null, null];
+  readonly #specPipes = new Map<number, GPURenderPipeline>();
+  #initHasWall = true;
+  #initHasAtmos = true;
+  #initHasPlates = true;
+  #initIsCapped = false;
   #compileGen = 0;
   #initStartMs = 0;
   #pipelineReadyMs = 0;
@@ -190,6 +223,37 @@ export class SkyPass implements RenderPass {
   readonly #retireTexPrev: GPUTexture[] = [];
   readonly #retireTexNow: GPUTexture[] = [];
 
+  constructor(opts: SkyPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
+
+  /** True when the active sky pipeline compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` freezes sky time-driven drift and shimmer. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` sky time freeze cleanly. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Number of in-flight async background sky pipeline prewarm compilations currently pending. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingPrewarm.size;
+  }
+
+  /** Resolves once all currently in-flight background sky pipeline prewarm compilations have settled. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingPrewarm.size > 0) {
+      await Promise.allSettled(Array.from(this.#pendingPrewarm));
+    }
+  }
+
   #flushRetired(): void {
     for (let i = 0; i < this.#retireTexPrev.length; i++) {
       safeDestroy(this.#retireTexPrev[i]);
@@ -209,17 +273,31 @@ export class SkyPass implements RenderPass {
     this.#retireTexNow.length = 0;
   }
 
-  #pipelineDesc(kind: SkyLightKindIndex): GPURenderPipelineDescriptor {
+  #pipelineDesc(
+    kind: SkyLightKindIndex,
+    camInside: boolean,
+    hasWall: boolean,
+    hasAtmos: boolean,
+    hasPlates: boolean,
+    isCapped: boolean,
+  ): GPURenderPipelineDescriptor {
     const module = this.#shaderModule as GPUShaderModule;
     const layout = this.#pipelineLayout as GPUPipelineLayout;
     return {
-      label: `sky (lightKind=${kind})`,
+      label: `sky (lightKind=${kind},in=${camInside ? 1 : 0},w=${hasWall ? 1 : 0},a=${hasAtmos ? 1 : 0},p=${hasPlates ? 1 : 0}${isCapped ? ',c=1' : ''})`,
       layout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
         entryPoint: 'fs',
-        constants: { SKY_LIGHT_KIND: kind },
+        constants: {
+          SKY_LIGHT_KIND: kind,
+          SKY_CAM_INSIDE: camInside ? 1 : 0,
+          SKY_HAS_WALL: hasWall ? 1 : 0,
+          SKY_HAS_ATMOS: hasAtmos ? 1 : 0,
+          SKY_HAS_PLATES: hasPlates ? 1 : 0,
+          ...(isCapped ? { SKY_IS_CAPPED: 1 } : {}),
+        },
         targets: [{ format: SCENE_COLOR_FORMAT }],
       },
       depthStencil: {
@@ -231,9 +309,59 @@ export class SkyPass implements RenderPass {
     };
   }
 
+  #getSpecializedPipeline(
+    device: GPUDevice,
+    kind: SkyLightKindIndex,
+    camInside: boolean,
+    hasWall: boolean,
+    hasAtmos: boolean,
+    hasPlates: boolean,
+    isCapped: boolean,
+  ): GPURenderPipeline {
+    const effPlates = kind === 0 ? hasPlates : false;
+    if (
+      camInside &&
+      hasWall === this.#initHasWall &&
+      hasAtmos === this.#initHasAtmos &&
+      isCapped === this.#initIsCapped &&
+      (kind !== 0 || effPlates === this.#initHasPlates)
+    ) {
+      let pipeline = this.#pipelines[kind];
+      if (!pipeline) {
+        pipeline = device.createRenderPipeline(
+          this.#pipelineDesc(kind, true, hasWall, hasAtmos, effPlates, isCapped),
+        );
+        this.#pipelines[kind] = pipeline;
+      }
+      return pipeline;
+    }
+    const key =
+      (kind & 3) |
+      ((camInside ? 1 : 0) << 2) |
+      ((hasWall ? 1 : 0) << 3) |
+      ((hasAtmos ? 1 : 0) << 4) |
+      ((effPlates ? 1 : 0) << 5) |
+      ((isCapped ? 1 : 0) << 6);
+    let pipeline = this.#specPipes.get(key);
+    if (!pipeline) {
+      pipeline = device.createRenderPipeline(
+        this.#pipelineDesc(kind, camInside, hasWall, hasAtmos, effPlates, isCapped),
+      );
+      this.#specPipes.set(key, pipeline);
+    }
+    return pipeline;
+  }
+
   async #prewarmSecondary(device: GPUDevice, kind: SkyLightKindIndex, gen: number): Promise<void> {
     try {
-      const desc = this.#pipelineDesc(kind);
+      const desc = this.#pipelineDesc(
+        kind,
+        true,
+        this.#initHasWall,
+        this.#initHasAtmos,
+        kind === 0 ? this.#initHasPlates : false,
+        this.#initIsCapped,
+      );
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(desc)
@@ -255,6 +383,13 @@ export class SkyPass implements RenderPass {
     this.#firstFrameEmitted = false;
     this.#hasRealOverview = false;
     this.#pipelines = [null, null, null];
+    this.#specPipes.clear();
+    this.#pendingPrewarm.clear();
+    this.#usingF16 = false;
+    this.#initHasWall = true;
+    this.#initHasAtmos = true;
+    this.#initHasPlates = true;
+    this.#initIsCapped = false;
     this.#device = device;
     try {
       this.#layout = device.createBindGroupLayout({
@@ -271,7 +406,12 @@ export class SkyPass implements RenderPass {
           { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
-      this.#shaderModule = device.createShaderModule({ label: 'sky', code: SKY_SHADER_WGSL });
+      const useF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      this.#shaderModule = device.createShaderModule({
+        label: 'sky',
+        code: useF16 ? SKY_SHADER_F16_WGSL : SKY_SHADER_WGSL,
+      });
       this.#pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       this.#paramsBuffer = device.createBuffer({
         label: 'sky uniforms',
@@ -295,17 +435,37 @@ export class SkyPass implements RenderPass {
       // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
       // the remaining two schemes asynchronously in the background (#182).
       const primaryKind = skyLightKindForRing(ring);
-      const primaryDesc = this.#pipelineDesc(primaryKind);
+      this.#initHasWall = finiteNonNeg(ring.rimWallHeightM, 0) > 0 || isCappedCylinder(ring);
+      this.#initHasAtmos = skyVerticalTau(ring) > 0;
+      this.#initHasPlates =
+        ring.light.kind !== 'squares' ||
+        (finiteNonNeg(ring.light.plates.count, 0) > 0 &&
+          finiteNonNeg(ring.light.plates.plateRadiusM, 0) > 0);
+      this.#initIsCapped = isCappedCylinder(ring);
+      const primaryDesc = this.#pipelineDesc(
+        primaryKind,
+        true,
+        this.#initHasWall,
+        this.#initHasAtmos,
+        primaryKind === 0 ? this.#initHasPlates : false,
+        this.#initIsCapped,
+      );
       const primaryPipeline =
         typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(primaryDesc)
           : device.createRenderPipeline(primaryDesc);
       if (gen !== this.#compileGen || this.#device !== device) return;
       this.#pipelines[primaryKind] = primaryPipeline;
+      this.#usingF16 = useF16;
       this.#pipelineReadyMs = performance.now();
 
       for (const kind of ALL_SKY_LIGHT_KINDS) {
-        if (kind !== primaryKind) void this.#prewarmSecondary(device, kind, gen);
+        if (kind !== primaryKind) {
+          const p = this.#prewarmSecondary(device, kind, gen).finally(() => {
+            this.#pendingPrewarm.delete(p);
+          });
+          this.#pendingPrewarm.add(p);
+        }
       }
     } catch (err) {
       if (gen === this.#compileGen) this.destroy();
@@ -449,7 +609,7 @@ export class SkyPass implements RenderPass {
 
     this.#flushRetired();
     const ring = ctx.ring;
-    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const rawTimeS = ctx.timeS ?? ctx.view.timeS;
     if (
       !ring ||
       !(ring.radiusM > 0) ||
@@ -458,7 +618,7 @@ export class SkyPass implements RenderPass {
       !Number.isFinite(ring.widthM) ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
-      !Number.isFinite(timeS) ||
+      !Number.isFinite(rawTimeS) ||
       !Number.isFinite(ctx.view.ts0) ||
       !Number.isFinite(ctx.view.s) ||
       !Number.isFinite(ctx.view.u) ||
@@ -466,6 +626,7 @@ export class SkyPass implements RenderPass {
     ) {
       return;
     }
+    const timeS = this.#reducedMotion ? 0 : rawTimeS;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -631,7 +792,7 @@ export class SkyPass implements RenderPass {
     d[27] = sunVis;
     d[28] = skyLight;
     d[29] = clamp(warmth, 0, 1);
-    d[30] = lightKind;
+    d[30] = this.#reducedMotion ? -1 : lightKind;
     d[31] = starAlpha;
     d[32] = finiteOr(starAxisX, 0);
     d[33] = finiteOr(starAxisY, 0);
@@ -659,7 +820,8 @@ export class SkyPass implements RenderPass {
     const horG = 0.82 * 0.75 + tintG * 0.25;
     const horB = 0.96 * 0.75 + tintB * 0.25;
     const airOverR = finiteNonNeg(d[9], 0);
-    const tauPerR = airOverR > 0 && verticalTau > 0 ? verticalTau / airOverR : 0;
+    const effVerticalTau = finiteNonNeg(d[11], 0);
+    const tauPerR = airOverR > 0 && effVerticalTau > 0 ? effVerticalTau / airOverR : 0;
     const clampedWarmth = clamp(warmth, 0, 1);
     const skyLightScale = skyLight * 1.45;
     const cosConeEdge = Math.cos(Math.min(Math.PI, coneEdge + 0.06));
@@ -687,36 +849,70 @@ export class SkyPass implements RenderPass {
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
 
     const kindIdx: SkyLightKindIndex = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
-    let pipeline = this.#pipelines[kindIdx];
-    if (!pipeline) {
-      // Synchronous fallback if a caller switches lighting schemes and renders before the
-      // background async pre-warm finishes (#182).
-      pipeline = device.createRenderPipeline(this.#pipelineDesc(kindIdx));
-      this.#pipelines[kindIdx] = pipeline;
-    }
-    // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.hasDepth) {
-      const targetW = ctx.targets?.internalWidth;
-      const targetH = ctx.targets?.internalHeight;
-      const rawW =
-        typeof targetW === 'number' && Number.isFinite(targetW) && targetW >= 1
-          ? targetW
-          : ctx.width;
-      const rawH =
-        typeof targetH === 'number' && Number.isFinite(targetH) && targetH >= 1
-          ? targetH
-          : ctx.height;
-      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
+    const eh = finiteOr(d[1], 0);
+    const cCyl = finiteOr(d[3], 0);
+    const halfWOverR = finiteNonNeg(d[4], 0);
+    const u0Norm = finiteOr(d[6], 0);
+    const wallOverR = finiteOr(d[8], 0);
+    const isCapped = wallOverR < -0.5;
+    const baseHasWall = wallOverR > 0 || isCapped;
+    const hasAtmos = finiteNonNeg(d[63], 0) > 0;
+    const platePOverR = finiteNonNeg(d[49], 0);
+    const baseHasPlates = kindIdx === 0 && finiteNonNeg(d[48], 0) > 0 && platePOverR > 0;
+    const camInside =
+      cCyl > 0 && Math.abs(u0Norm) <= 1 && (!hasAtmos || (eh >= 0 && eh < airOverR));
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const targetW = hifiCtx.targets?.internalWidth;
+    const targetH = hifiCtx.targets?.internalHeight;
+    const effW =
+      typeof targetW === 'number' && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const effH =
+      typeof targetH === 'number' && Number.isFinite(targetH) && targetH >= 1
+        ? targetH
+        : ctx.height;
+
+    let hasWall = baseHasWall;
+    let hasPlates = baseHasPlates;
+    if ((baseHasWall && !isCapped) || baseHasPlates) {
+      const visMask = skyFrustumVisibilityMask(
+        ctx.view.yaw,
+        ctx.view.pitch,
+        ctx.view.fovRad,
+        effW,
+        effH,
+        camInside,
+        isCapped,
+        rc,
+        cCyl,
+        u0Norm,
+        u0OverR,
+        halfWOverR,
+        wallOverR,
+        platePOverR,
+        starAlpha,
+      );
+      if (baseHasWall && !isCapped && (visMask & SKY_FRUSTUM_WALL_BIT) === 0) {
+        hasWall = false;
       }
+      if (baseHasPlates && (visMask & SKY_FRUSTUM_PLATES_BIT) === 0) {
+        hasPlates = false;
+      }
+    }
+
+    const pipeline = this.#getSpecializedPipeline(
+      device,
+      kindIdx,
+      camInside,
+      hasWall,
+      hasAtmos,
+      hasPlates,
+      isCapped,
+    );
+    // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
+    const shared = hifiCtx.sharedColorPass;
+    if (shared?.hasDepth) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
@@ -726,6 +922,7 @@ export class SkyPass implements RenderPass {
         this.#color.view = ctx.colorView;
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(pass, targetW, targetH, ctx.width, ctx.height);
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(3);
@@ -769,6 +966,13 @@ export class SkyPass implements RenderPass {
     this.#shaderModule = null;
     this.#pipelineLayout = null;
     this.#pipelines = [null, null, null];
+    this.#specPipes.clear();
+    this.#pendingPrewarm.clear();
+    this.#usingF16 = false;
+    this.#initHasWall = true;
+    this.#initHasAtmos = true;
+    this.#initHasPlates = true;
+    this.#initIsCapped = false;
     this.#firstFrameEmitted = false;
     this.#hasRealOverview = false;
     this.#overviewWidth = 0;
@@ -786,8 +990,8 @@ export class SkyPass implements RenderPass {
   }
 }
 
-export function createSkyPass(): SkyPass {
-  return new SkyPass();
+export function createSkyPass(opts?: SkyPassOptions): SkyPass {
+  return new SkyPass(opts);
 }
 
 const factory: RenderPassFactory = () => createSkyPass();

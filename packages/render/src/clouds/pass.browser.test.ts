@@ -37,7 +37,10 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CLOUD_SHADOW_SAMPLES, type CloudLayer, marchOpticalDepth } from './model.ts';
 import { CLOUD_DETAIL_SIZE, CLOUD_SHAPE_SIZE } from './noise.ts';
 import {
+  CLOUD_COMPOSITE_F16_WGSL,
   CLOUD_COMPOSITE_WGSL,
+  CLOUD_HDR_CAP,
+  CLOUD_MARCH_F16_WGSL,
   CLOUD_MARCH_WGSL,
   CLOUD_REPROJECT_WGSL,
   CloudsPass,
@@ -261,11 +264,17 @@ function writeTestFrameUniforms(
   sunDir: readonly [number, number, number],
   frameIndex: number,
   prevVpOverride?: Float64Array,
+  overrides?: {
+    sunVis?: number;
+    sunColor?: readonly [number, number, number];
+  },
 ): Float64Array {
   const vp = viewProjection(0, pitch, Math.PI / 3, width / height, mat4());
   const invVp = mat4();
   invert(vp, invVp);
   const f32 = new Float32Array(FRAME_UNIFORM_FLOATS);
+  const sunVis = overrides?.sunVis ?? 1;
+  const sc = overrides?.sunColor ?? [1, 0.9, 0.84];
   writeFrameUniforms(
     {
       viewProj: vp,
@@ -274,8 +283,8 @@ function writeTestFrameUniforms(
       originToCamera: [0, 0, 0, 50],
       ring: [ring.radiusM, ring.widthM, ring.rimWallHeightM, ring.gravityG],
       cameraRing: [0, 0, 50, 0],
-      sunDir: [sunDir[0], sunDir[1], sunDir[2], 1],
-      sunColor: [1, 0.9, 0.84, ring.star.angularRadiusRad],
+      sunDir: [sunDir[0], sunDir[1], sunDir[2], sunVis],
+      sunColor: [sc[0], sc[1], sc[2], ring.star.angularRadiusRad],
       light: new Float32Array(LIGHT_BLOCK_FLOATS),
       viewport: [width, height, 1 / width, 1 / height],
       time: [43_200, 0.5, frameIndex, 1],
@@ -708,7 +717,7 @@ fn main() {
         shadow.size,
         noise.centreRelS,
         noise.centreRelU,
-        1 / noise.weatherExtentM,
+        1 / noise.activeWeatherExtentM,
         1500,
         shapeOffU,
         shapeOffV,
@@ -1028,6 +1037,11 @@ fn main() {
 
       gpuDevice.pushErrorScope('validation');
 
+      // Prime TerrainPass specialized async pipeline compilation before capturing baseline
+      // so frame 1 and the restored frame render through the identical compiled pipeline (#3014).
+      await captureFrame(r);
+      await terrain.waitForPendingPipelines();
+
       const baseline = await captureFrame(r);
 
       // Enabling CloudsPass takes effect on the very next frame (0-frame lag) via
@@ -1060,6 +1074,7 @@ fn main() {
 
       r.setQuality('low');
       clouds.enabled = false;
+      await terrain.waitForPendingPipelines();
       const restored = await captureFrame(r);
 
       let restoredDiffs = 0;
@@ -1205,6 +1220,314 @@ fn main() {
       pass.destroy();
       internalA.destroy();
       internalB.destroy();
+      device.destroy();
+    }
+  }, 120_000);
+
+  it('expands activeWeatherExtentM and renders horizon clouds cleanly at flying altitude (1,200 m) with zero validation errors', async (t) => {
+    if (!(await getWebGpuTier()).available) return t.skip();
+    const gpu = await createGpu();
+    const software = isSoftwareWebGpuAdapter(gpu);
+    const { device } = gpu;
+    const width = software ? 96 : 160;
+    const height = software ? 54 : 96;
+    const qualityTier = software ? ('low' as const) : ('high' as const);
+    const ring = skyPresetById('tuned').spec;
+    const targets = makeSceneHarness(device, width, height);
+    const pass = new CloudsPass({
+      noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 },
+    });
+    try {
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+      pass.layer.coverage = 0.72;
+      pass.layer.density = 1.05;
+
+      // 1. Flying view at 1,200 m AGL looking gently upward toward the distant cloud deck.
+      const flyPitch = (6 * Math.PI) / 180;
+      writeTestFrameUniforms(
+        device,
+        targets.frameBuf,
+        ring,
+        width,
+        height,
+        flyPitch,
+        [0.3, 0.1, 0.95],
+        1,
+      );
+      const encFly = device.createCommandEncoder();
+      targets.fill(encFly, [0.06, 0.12, 0.26, 1], [0, 0, 0, 0], [0, 0]);
+      pass.encode({
+        encoder: encFly,
+        colorView: targets.colorView,
+        depthView: targets.depthView,
+        frameUniforms: targets.frameBuf,
+        ring,
+        view: { ...emptyViewState(), h: 1_200, pitch: flyPitch, fovRad: Math.PI / 3 },
+        origin: { absS: 0, u: 0, h: 1_200 },
+        width,
+        height,
+        timeS: 43_200,
+        quality: qualityTier,
+        frameSeq: 1,
+      } as never);
+      device.queue.submit([encFly.finish()]);
+
+      const noise = pass.noise;
+      expect(noise).not.toBeNull();
+      expect(noise?.activeWeatherExtentM).toBeGreaterThan(noise?.weatherExtentM ?? 0);
+
+      const rgba = await readRgba16fTex(device, targets.color, width, height);
+      const [meanR, meanG, meanB] = sampleMeanRgb(rgba, width, 0, 0, width, Math.floor(height / 2));
+      expect(meanR + meanG + meanB).toBeGreaterThan(0.5);
+
+      // 2. Dropping back to eye level (1.7 m) restores exact base weatherExtentM cleanly.
+      const walkPitch = (12 * Math.PI) / 180;
+      writeTestFrameUniforms(
+        device,
+        targets.frameBuf,
+        ring,
+        width,
+        height,
+        walkPitch,
+        [0.3, 0.1, 0.95],
+        2,
+      );
+      const encWalk = device.createCommandEncoder();
+      targets.fill(encWalk, [0.06, 0.12, 0.26, 1], [0, 0, 0, 0], [0, 0]);
+      pass.encode({
+        encoder: encWalk,
+        colorView: targets.colorView,
+        depthView: targets.depthView,
+        frameUniforms: targets.frameBuf,
+        ring,
+        view: { ...emptyViewState(), h: 1.7, pitch: walkPitch, fovRad: Math.PI / 3 },
+        origin: { absS: 0, u: 0, h: 1.7 },
+        width,
+        height,
+        timeS: 43_200,
+        quality: qualityTier,
+        frameSeq: 2,
+      } as never);
+      device.queue.submit([encWalk.finish()]);
+      expect(noise?.activeWeatherExtentM).toBe(noise?.weatherExtentM);
+
+      await device.queue.onSubmittedWorkDone();
+      const validationErr = await device.popErrorScope();
+      expect(validationErr).toBeNull();
+    } finally {
+      pass.destroy();
+      targets.destroy();
+      device.destroy();
+    }
+  }, 120_000);
+
+  it('compiles shader-f16 cloud shaders, preserves silver-lining HDR cap <= 6.0, freezes exact 0-px under reducedMotion, and settles waitForPendingPipelines() with 0 GPU validation errors', async (t) => {
+    const tier = await getWebGpuTier();
+    if (!tier.available) return t.skip();
+    const gpu = await createGpu();
+    const software = isSoftwareWebGpuAdapter(gpu);
+    const { device } = gpu;
+    const supportsF16 = device.features.has('shader-f16');
+    const width = software ? 96 : 160;
+    const height = software ? 54 : 96;
+    const qualityTier = software ? ('low' as const) : ('high' as const);
+    const ring = skyPresetById('tuned').spec;
+    const targets = makeSceneHarness(device, width, height);
+    const pass = new CloudsPass({
+      noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 },
+      layer: { baseM: 1500, topM: 4000, coverage: 0.62, density: 1.0 },
+      reducedMotion: true,
+    });
+    try {
+      if (supportsF16) {
+        for (const [label, code] of [
+          ['march-f16', CLOUD_MARCH_F16_WGSL],
+          ['composite-f16', CLOUD_COMPOSITE_F16_WGSL],
+        ] as const) {
+          const mod = device.createShaderModule({ label, code });
+          const info = await mod.getCompilationInfo();
+          const errs = info.messages.filter((m) => m.type === 'error');
+          expect(errs, `${label}: ${errs.map((e) => e.message).join('; ')}`).toEqual([]);
+        }
+      }
+
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(supportsF16);
+      expect(pass.lastUsedF16).toBe(supportsF16);
+      expect(pass.reducedMotion).toBe(true);
+
+      // Look directly toward the star through thin sunlit cloud rims (high forward scatter mu -> 1).
+      const pitch = 0.28;
+      const sunForward: [number, number, number] = [Math.cos(pitch), 0.04, Math.sin(pitch)];
+      const invLen = 1 / Math.hypot(sunForward[0], sunForward[1], sunForward[2]);
+      sunForward[0] *= invLen;
+      sunForward[1] *= invLen;
+      sunForward[2] *= invLen;
+      pass.sunDirOverride = sunForward;
+
+      const renderFrame = (timeS: number, frameSeq: number) => {
+        writeTestFrameUniforms(
+          device,
+          targets.frameBuf,
+          ring,
+          width,
+          height,
+          pitch,
+          sunForward,
+          frameSeq,
+        );
+        const enc = device.createCommandEncoder();
+        targets.fill(enc, [0.05, 0.1, 0.24, 1], [0, 0, 0, 0], [0, 0]);
+        pass.encode({
+          encoder: enc,
+          colorView: targets.colorView,
+          depthView: targets.depthView,
+          frameUniforms: targets.frameBuf,
+          ring,
+          view: { ...emptyViewState(), h: 50, pitch, fovRad: Math.PI / 3 },
+          origin: { absS: 0, u: 0, h: 50 },
+          width,
+          height,
+          timeS,
+          quality: qualityTier,
+          frameSeq,
+        } as never);
+        device.queue.submit([enc.finish()]);
+      };
+
+      // Prime async specialized pipeline if triggered, then capture two frames +60 s apart under reducedMotion.
+      renderFrame(43_200, 1);
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      renderFrame(43_200, 2);
+      const frameA = await readRgba16fTex(device, targets.color, width, height);
+
+      renderFrame(43_260, 3);
+      const frameB = await readRgba16fTex(device, targets.color, width, height);
+
+      // Steady-state reducedMotion frame skips uniform writeBuffer cleanly (0 bytes uploaded).
+      renderFrame(43_260.016, 4);
+      renderFrame(43_260.032, 5);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // Extreme 1e6 star radiance + poisoned NaN/+Inf sunColor & sunDir.w must never produce NaN/Inf
+      // or f16 +Inf * 0 black squares on Apple Metal 3 fast-math.
+      for (const [label, overrides] of [
+        ['extreme-1e6', { sunColor: [1e6, 8e5, 6e5] as const, sunVis: 1 }],
+        [
+          'poisoned-nan-inf',
+          {
+            sunColor: [Number.NaN, Number.POSITIVE_INFINITY, -10] as const,
+            sunVis: Number.NaN,
+          },
+        ],
+      ] as const) {
+        writeTestFrameUniforms(
+          device,
+          targets.frameBuf,
+          ring,
+          width,
+          height,
+          pitch,
+          sunForward,
+          6,
+          undefined,
+          overrides,
+        );
+        const enc = device.createCommandEncoder();
+        targets.fill(enc, [0.05, 0.1, 0.24, 1], [0, 0, 0, 0], [0, 0]);
+        pass.encode({
+          encoder: enc,
+          colorView: targets.colorView,
+          depthView: targets.depthView,
+          frameUniforms: targets.frameBuf,
+          ring,
+          view: { ...emptyViewState(), h: 50, pitch, fovRad: Math.PI / 3 },
+          origin: { absS: 0, u: 0, h: 50 },
+          width,
+          height,
+          timeS: 43_260.048,
+          quality: qualityTier,
+          frameSeq: 6,
+        } as never);
+        device.queue.submit([enc.finish()]);
+        const px = await readRgba16fTex(device, targets.color, width, height);
+        let maxP = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const r = px[i] ?? 0;
+          const g = px[i + 1] ?? 0;
+          const b = px[i + 2] ?? 0;
+          expect(Number.isFinite(r) && r >= 0, `${label} r@${i}=${r}`).toBe(true);
+          expect(Number.isFinite(g) && g >= 0, `${label} g@${i}=${g}`).toBe(true);
+          expect(Number.isFinite(b) && b >= 0, `${label} b@${i}=${b}`).toBe(true);
+          if (r > maxP) maxP = r;
+          if (g > maxP) maxP = g;
+          if (b > maxP) maxP = b;
+        }
+        expect(maxP, `${label} maxChan=${maxP}`).toBeLessThanOrEqual(CLOUD_HDR_CAP + 0.3);
+        if (label === 'extreme-1e6') {
+          expect(
+            maxP,
+            'extreme-1e6 must preserve sunlit HDR clouds rather than black-bleed',
+          ).toBeGreaterThan(1.0);
+        }
+      }
+
+      let frozenDiffs = 0;
+      let maxChan = 0;
+      let brightSum = 0;
+      for (let i = 0; i < frameA.length; i += 4) {
+        const r = frameA[i] ?? 0;
+        const g = frameA[i + 1] ?? 0;
+        const b = frameA[i + 2] ?? 0;
+        expect(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)).toBe(true);
+        if (r > maxChan) maxChan = r;
+        if (g > maxChan) maxChan = g;
+        if (b > maxChan) maxChan = b;
+        brightSum += r + g + b;
+        if (
+          r !== frameB[i] ||
+          g !== frameB[i + 1] ||
+          b !== frameB[i + 2] ||
+          frameA[i + 3] !== frameB[i + 3]
+        ) {
+          frozenDiffs++;
+        }
+      }
+      expect(frozenDiffs).toBe(0);
+      expect(brightSum).toBeGreaterThan(width * height * 0.4);
+      // Background fill is <= 0.24; composited cloud output stays strictly finite and <= CLOUD_HDR_CAP + bg.
+      expect(maxChan).toBeLessThanOrEqual(CLOUD_HDR_CAP + 0.3);
+
+      // Steady-state encode timing (software-adapter guarded).
+      pass.setReducedMotion(false);
+      await device.queue.onSubmittedWorkDone();
+      let seq = 10;
+      const bench = await measureBudget(
+        () => {
+          renderFrame(43_200 + seq * 0.016, seq++);
+        },
+        software ? { rounds: 2, warmups: 1, pauseMs: 10 } : { rounds: 6, warmups: 2 },
+      );
+      await pass.waitForPendingPipelines();
+      await device.queue.onSubmittedWorkDone();
+      console.log(
+        `render-clouds silver-lining polish: f16=${pass.usingF16}, sw=${software}, maxChan=${maxChan.toFixed(3)}, frozenDiffs=${frozenDiffs}, encodeMs=${bench.normalisedMs.toFixed(3)} (raw=${bench.ms.toFixed(3)})`,
+      );
+      expect(bench.normalisedMs).toBeLessThan(software ? 150 : 30);
+
+      const validationErr = await device.popErrorScope();
+      expect(validationErr).toBeNull();
+    } finally {
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      targets.destroy();
       device.destroy();
     }
   }, 120_000);

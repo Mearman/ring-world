@@ -19,12 +19,14 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import cairnsBodyWgsl from './cairns.wgsl?raw';
 import {
   createSignalCairnPackScratch,
   type PackedSignalCairnsResult,
   packSignalCairnsInto,
   SIGNAL_CAIRNS_FLAG,
+  SIGNAL_CAIRNS_HDR_CAP,
   SIGNAL_CAIRNS_PASS_ORDER,
   SIGNAL_CAIRNS_UNIFORM_BYTES,
   SIGNAL_CAIRNS_UNIFORM_FLOATS,
@@ -34,10 +36,21 @@ import {
 /** Feature flag gating Signal Cairns & Beacons rendering (`?flags=signal-cairns`). */
 export const flag = SIGNAL_CAIRNS_FLAG;
 
-export { SIGNAL_CAIRNS_PASS_ORDER };
+export { SIGNAL_CAIRNS_HDR_CAP, SIGNAL_CAIRNS_PASS_ORDER };
 
-/** Composed WGSL source exported for inspection & shader verification. */
-export const SIGNAL_CAIRNS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${cairnsBodyWgsl}`;
+const SC_F32_ALIASES = 'alias sc_f = f32;\nalias sc_v3 = vec3<f32>;';
+const SC_F16_ALIASES = 'enable f16;\nalias sc_f = f16;\nalias sc_v3 = vec3<f16>;';
+
+/** Composes `SignalCairnsPass` WGSL with optional hardware `shader-f16` fragment ALU. */
+export function buildSignalCairnsShaderWgsl(useF16 = false): string {
+  return composeWgsl(useF16 ? SC_F16_ALIASES : SC_F32_ALIASES, FRAME_UNIFORMS_WGSL, cairnsBodyWgsl);
+}
+
+/** Composed `f32` WGSL source exported for inspection & shader verification. */
+export const SIGNAL_CAIRNS_SHADER_WGSL = buildSignalCairnsShaderWgsl(false);
+
+/** Composed `shader-f16` WGSL source exported for hardware inspection & testing. */
+export const SIGNAL_CAIRNS_SHADER_F16_WGSL = buildSignalCairnsShaderWgsl(true);
 
 export type SignalCairnsSkipReason =
   | 'ok'
@@ -48,6 +61,23 @@ export type SignalCairnsSkipReason =
   | 'zero-viewport';
 
 const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+const DEFAULT_SPEC_KEY = 1; // kindMode=0 (mixed), reducedMotion=false, hasCharge=true
+const SPEC_SLOT_COUNT = 12;
+
+const COLOR_BLEND_STATE: GPUBlendState = {
+  color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+};
+
+const PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-strip',
+  cullMode: 'none',
+};
+
+interface SpecPipelinePair {
+  depthless: GPURenderPipeline;
+  readOnlyDepth: GPURenderPipeline;
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -63,8 +93,17 @@ export class SignalCairnsPass implements RenderPass {
 
   #initToken = 0;
   #device: GPUDevice | null = null;
-  #pipeline: GPURenderPipeline | null = null;
-  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipeLayout: GPUPipelineLayout | null = null;
+  #basePair: SpecPipelinePair | null = null;
+  #specPipes: Array<SpecPipelinePair | null> = new Array<SpecPipelinePair | null>(
+    SPEC_SLOT_COUNT,
+  ).fill(null);
+  #specPending = new Uint8Array(SPEC_SLOT_COUNT);
+  #pendingSpecCount = 0;
+  #pendingWaiters: Array<() => void> = [];
+  #supportsAsyncPipeline = false;
+  #usingF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -109,6 +148,22 @@ export class SignalCairnsPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecCount;
+  }
+
+  /** Resolves once all in-flight specialized pipelines finish (or on destroy/re-init). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#pendingSpecCount <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.#pendingWaiters.push(resolve);
+    });
+  }
+
   /** Enables or mutes signal cairn rendering cleanly with zero GPU work when disabled. */
   setActive(active: boolean): void {
     this.#active = Boolean(active);
@@ -129,9 +184,10 @@ export class SignalCairnsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const hasF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'signal-cairns',
-      code: SIGNAL_CAIRNS_SHADER_WGSL,
+      label: hasF16 ? 'signal-cairns-f16' : 'signal-cairns',
+      code: buildSignalCairnsShaderWgsl(hasF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'signal-cairns',
@@ -149,24 +205,17 @@ export class SignalCairnsPass implements RenderPass {
         },
       ],
     });
+    const pipeLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'signal-cairns',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      layout: pipeLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-            },
-          },
-        ],
+        targets: [{ format: SCENE_COLOR_FORMAT, blend: COLOR_BLEND_STATE }],
       },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      primitive: PRIMITIVE_STATE,
     };
 
     const pipes = await createSharedColorPipelines(
@@ -189,11 +238,21 @@ export class SignalCairnsPass implements RenderPass {
       throw err;
     }
 
+    const basePair: SpecPipelinePair = {
+      depthless: pipes.depthless,
+      readOnlyDepth: pipes.readOnlyDepth,
+    };
     this.#device = device;
+    this.#shaderModule = module;
+    this.#pipeLayout = pipeLayout;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#basePair = basePair;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(0);
+    this.#specPipes[DEFAULT_SPEC_KEY] = basePair;
+    this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
+    this.#usingF16 = hasF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -206,10 +265,26 @@ export class SignalCairnsPass implements RenderPass {
     this.lastActive = false;
 
     const device = this.#device;
-    const pipeline = this.#pipeline;
+    const basePair = this.#basePair;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) {
+    const layout = this.#layout;
+    const ring = ctx?.ring ?? this.#ring;
+    const hifi = ctx as HifiFrameContext | undefined;
+    const shared = hifi?.sharedColorPass;
+    const canCoalesce = Boolean(
+      shared?.encoder && (!shared.hasDepth || shared.hasReadOnlyDepth === true),
+    );
+    if (
+      !device ||
+      !basePair ||
+      !paramsBuffer ||
+      !layout ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView ||
+      (!canCoalesce && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -272,6 +347,33 @@ export class SignalCairnsPass implements RenderPass {
       return;
     }
 
+    const u = this.#uniforms;
+    let hasCairn = false;
+    let hasBeacon = false;
+    let hasCharge = false;
+    for (let i = 0; i < packed.instanceCount; i++) {
+      const base = 16 + i * 8;
+      if ((u[base + 3] ?? 0) > 0.5) {
+        hasBeacon = true;
+      } else {
+        hasCairn = true;
+      }
+      if ((u[base + 4] ?? 0) > 0) {
+        hasCharge = true;
+      }
+      if (hasCairn && hasBeacon && hasCharge) break;
+    }
+    const kindMode = hasCairn ? (hasBeacon ? 0 : 1) : 2;
+    const reducedMotion = this.#reducedMotion;
+    const specKey = kindMode * 4 + (reducedMotion ? 2 : 0) + (hasCharge ? 1 : 0);
+    const activePair = this.#resolveOrWarmPair(
+      specKey,
+      kindMode,
+      reducedMotion,
+      hasCharge,
+      basePair,
+    );
+
     const uploadBytes = (4 + packed.instanceCount * 2) * 16;
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadBytes / 4);
 
@@ -280,8 +382,6 @@ export class SignalCairnsPass implements RenderPass {
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'signal-cairns',
         layout,
@@ -295,8 +395,11 @@ export class SignalCairnsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const sharedPipe = resolveSharedColorPipeline(
+      shared,
+      activePair.depthless,
+      activePair.readOnlyDepth,
+    );
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(sharedPipe);
@@ -313,7 +416,8 @@ export class SignalCairnsPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(rp, w, h);
+      rp.setPipeline(activePair.depthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, packed.instanceCount);
     } finally {
@@ -328,12 +432,98 @@ export class SignalCairnsPass implements RenderPass {
     this.lastSkipReason = 'ok';
   }
 
+  #resolveOrWarmPair(
+    specKey: number,
+    kindMode: number,
+    reducedMotion: boolean,
+    hasCharge: boolean,
+    fallback: SpecPipelinePair,
+  ): SpecPipelinePair {
+    const cached = this.#specPipes[specKey];
+    if (cached) return cached;
+    if (this.#supportsAsyncPipeline && this.#specPending[specKey] === 0) {
+      this.#warmSpecPair(specKey, kindMode, reducedMotion, hasCharge);
+    }
+    return fallback;
+  }
+
+  #warmSpecPair(
+    specKey: number,
+    kindMode: number,
+    reducedMotion: boolean,
+    hasCharge: boolean,
+  ): void {
+    const device = this.#device;
+    const module = this.#shaderModule;
+    const layout = this.#pipeLayout;
+    if (!device || !module || !layout) return;
+
+    this.#specPending[specKey] = 1;
+    this.#pendingSpecCount++;
+    const token = this.#initToken;
+    const desc: GPURenderPipelineDescriptor = {
+      label: `signal-cairns-k${kindMode}-r${reducedMotion ? 1 : 0}-c${hasCharge ? 1 : 0}`,
+      layout,
+      vertex: {
+        module,
+        entryPoint: 'vs',
+        constants: {
+          CAIRN_KIND_MODE: kindMode,
+          CAIRN_REDUCED_MOTION: reducedMotion ? 1 : 0,
+          CAIRN_HAS_CHARGE: hasCharge ? 1 : 0,
+        },
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: {
+          CAIRN_KIND_MODE: kindMode,
+          CAIRN_HAS_CHARGE: hasCharge ? 1 : 0,
+        },
+        targets: [{ format: SCENE_COLOR_FORMAT, blend: COLOR_BLEND_STATE }],
+      },
+      primitive: PRIMITIVE_STATE,
+    };
+
+    createSharedColorPipelines(device, desc, () => this.#initToken !== token)
+      .then((pipes) => {
+        if (!pipes || this.#initToken !== token) return;
+        this.#specPipes[specKey] = pipes;
+      })
+      .catch(() => {
+        // Ignore background specialization failure; base pipeline remains active.
+      })
+      .finally(() => {
+        if (this.#initToken !== token) return;
+        this.#pendingSpecCount = Math.max(0, this.#pendingSpecCount - 1);
+        if (this.#pendingSpecCount === 0) {
+          this.#flushPendingWaiters();
+        }
+      });
+  }
+
+  #flushPendingWaiters(): void {
+    const waiters = this.#pendingWaiters;
+    if (waiters.length === 0) return;
+    this.#pendingWaiters = [];
+    for (let i = 0; i < waiters.length; i++) {
+      waiters[i]?.();
+    }
+  }
+
   destroy(): void {
     const paramsBuffer = this.#paramsBuffer;
     this.#initToken++;
     this.#paramsBuffer = null;
-    this.#pipeline = null;
-    this.#readOnlyDepthPipeline = null;
+    this.#shaderModule = null;
+    this.#pipeLayout = null;
+    this.#basePair = null;
+    this.#specPipes.fill(null);
+    this.#specPending.fill(0);
+    this.#pendingSpecCount = 0;
+    this.#flushPendingWaiters();
+    this.#supportsAsyncPipeline = false;
+    this.#usingF16 = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

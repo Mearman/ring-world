@@ -5,10 +5,17 @@
 // It shows only when the page wires `setVirtualAction`, and only on touch screens.
 import { h, RELEASE_GAME_INPUT_EVENT, setAttr } from '../../dom.ts';
 import type { Panel, UiTouchStick, UiVirtualAction } from '../../types.ts';
+import {
+  clampFlySpeedLog10,
+  DEFAULT_FLY_SPEED_LOG10,
+  formatModeSpeed,
+  MAX_FLY_SPEED_LOG10,
+  MIN_FLY_SPEED_LOG10,
+} from '../mode/format.ts';
 
 export const TOUCH_PANEL_ID = 'touch-controls';
 
-const CSS = `
+export const TOUCH_CONTROLS_CSS = `
 .aw-panel.aw-p-touch-controls {
   padding: 0;
   border: 0;
@@ -18,6 +25,13 @@ const CSS = `
   pointer-events: none;
   margin-bottom: env(safe-area-inset-bottom, 0px);
   margin-right: env(safe-area-inset-right, 0px);
+}
+.aw-panel.aw-p-touch-controls[hidden],
+html.aw-clean .aw-panel.aw-p-touch-controls,
+body.aw-clean .aw-panel.aw-p-touch-controls,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
+.aw-ui.aw-clean .aw-panel.aw-p-touch-controls {
+  display: none;
 }
 .aw-p-touch-controls .aw-touch-pad {
   display: grid;
@@ -43,6 +57,7 @@ const CSS = `
   color: #ffffff;
   font: 600 13px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+  transition: none;
 }
 .aw-ui .aw-p-touch-controls .aw-touch-btn.aw-touch-main {
   width: 76px;
@@ -59,6 +74,7 @@ const CSS = `
 .aw-p-touch-controls [data-action="fly"] { grid-area: fly; justify-self: center; }
 .aw-p-touch-controls [data-action="jump"] { grid-area: jump; justify-self: center; }
 .aw-p-touch-controls [data-action="crouch"] { grid-area: down; justify-self: center; }
+.aw-p-touch-controls [data-action="run"] { grid-area: down; justify-self: center; }
 .aw-p-touch-controls [data-action="survey"] { grid-area: survey; }
 .aw-p-touch-controls .aw-touch-stick {
   position: fixed;
@@ -70,6 +86,10 @@ const CSS = `
   border: 2px solid rgb(255 255 255 / 0.5);
   background: rgb(10 13 20 / 0.28);
   will-change: transform;
+}
+.aw-p-touch-controls .aw-touch-stick.aw-sprinting {
+  border-color: #ffc872;
+  box-shadow: 0 0 0 3px rgb(255 200 114 / 0.35);
 }
 .aw-p-touch-controls .aw-touch-stick[hidden] { display: none; }
 .aw-p-touch-controls .aw-touch-knob {
@@ -83,21 +103,101 @@ const CSS = `
   background: rgb(255 255 255 / 0.75);
   will-change: transform;
 }
+.aw-p-touch-controls .aw-touch-stick.aw-sprinting .aw-touch-knob {
+  background: #ffc872;
+}
+.aw-p-touch-controls .aw-touch-speed {
+  pointer-events: auto;
+  touch-action: pan-x;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgb(255 255 255 / 0.45);
+  background: rgb(10 13 20 / 0.78);
+  color: #ffffff;
+  font: 600 12px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+}
+.aw-p-touch-controls .aw-touch-speed[hidden] { display: none; }
+.aw-p-touch-controls .aw-touch-speed input[type="range"] {
+  width: 96px;
+  min-height: 28px;
+  margin: 0;
+  accent-color: #ffc872;
+  touch-action: pan-x;
+}
+.aw-p-touch-controls .aw-touch-speed-val {
+  min-width: 5.5em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aw-ui .aw-p-touch-controls .aw-touch-btn:focus-visible,
+.aw-p-touch-controls .aw-touch-speed input[type="range"]:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-p-touch-controls,
+  .aw-p-touch-controls * {
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
+  }
+}
 @media (forced-colors: active) {
-  .aw-ui .aw-p-touch-controls .aw-touch-btn {
+  .aw-ui .aw-p-touch-controls .aw-touch-btn,
+  .aw-ui .aw-p-touch-controls .aw-touch-btn:hover:not(:disabled) {
+    forced-color-adjust: auto;
     border-color: ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
   .aw-ui .aw-p-touch-controls .aw-touch-btn[data-down="true"],
-  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"] {
+  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"],
+  .aw-ui .aw-p-touch-controls .aw-touch-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
+    border-color: Highlight;
   }
-  .aw-p-touch-controls .aw-touch-stick { border-color: CanvasText; }
-  .aw-p-touch-controls .aw-touch-knob { background: CanvasText; }
+  .aw-ui .aw-p-touch-controls .aw-touch-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-touch-controls .aw-touch-stick {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+  }
+  .aw-p-touch-controls .aw-touch-stick.aw-sprinting {
+    border-color: Highlight;
+    box-shadow: none;
+  }
+  .aw-p-touch-controls .aw-touch-knob {
+    background: CanvasText;
+  }
+  .aw-p-touch-controls .aw-touch-stick.aw-sprinting .aw-touch-knob {
+    background: Highlight;
+  }
+  .aw-p-touch-controls .aw-touch-speed {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .aw-ui .aw-p-touch-controls .aw-touch-btn:focus-visible,
+  .aw-p-touch-controls .aw-touch-speed input[type="range"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+
+const CSS = TOUCH_CONTROLS_CSS;
 
 /** How long a keyboard or screen-reader activation holds a button down, ms. */
 const TAP_MS = 60;
@@ -208,6 +308,32 @@ const panel: Panel = {
     const survey = holdButton('Survey', 'survey', 'Survey what you are aiming at', true);
     const jump = holdButton('Jump', 'jump', 'Jump');
     const down = holdButton('Down', 'crouch', 'Fly down');
+    let runLatched = false;
+    const runBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-touch-btn',
+        'aria-pressed': 'false',
+        'aria-label': 'Toggle sprint',
+        'data-action': 'run',
+      },
+      'Run',
+    ) as HTMLButtonElement;
+    const setRunLatched = (next: boolean) => {
+      if (runLatched === next) return;
+      runLatched = next;
+      setAttr(runBtn, 'aria-pressed', String(next));
+      runBtn.setAttribute('aria-label', next ? 'Stop sprinting' : 'Toggle sprint');
+      setVirtual('run', next);
+    };
+    const releaseRun = () => setRunLatched(false);
+    releasers.push(releaseRun);
+    runBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+    runBtn.addEventListener('click', () => {
+      if (destroyed || state.mode === 'fly') return;
+      setRunLatched(!runLatched);
+    });
     const fly = h(
       'button',
       { type: 'button', class: 'aw-touch-btn', 'aria-pressed': 'false', 'data-action': 'fly' },
@@ -222,11 +348,40 @@ const panel: Panel = {
       if (next === 'fly') toast('Flying: right thumb looks, left thumb moves, Up and Down climb.');
     });
 
+    const speedInput = h('input', {
+      type: 'range',
+      min: String(MIN_FLY_SPEED_LOG10),
+      max: String(MAX_FLY_SPEED_LOG10),
+      step: '0.25',
+      value: String(DEFAULT_FLY_SPEED_LOG10),
+      'aria-label': 'Fly speed',
+      'data-action': 'fly-speed',
+    }) as HTMLInputElement;
+    const speedVal = h('span', { class: 'aw-touch-speed-val' }, '10 m/s');
+    const speedWrap = h(
+      'div',
+      { class: 'aw-touch-speed', role: 'group', 'aria-label': 'Touch fly speed' },
+      speedInput,
+      speedVal,
+    );
+    speedWrap.hidden = true;
+    speedInput.addEventListener('input', () => {
+      if (destroyed) return;
+      const parsed = Number.parseFloat(speedInput.value);
+      const clamped = clampFlySpeedLog10(parsed);
+      const label = formatModeSpeed(10 ** clamped);
+      speedVal.textContent = label;
+      speedInput.setAttribute('aria-valuetext', label);
+      api.setFlySpeedLog10?.(clamped);
+      set({ flySpeedLog10: clamped });
+    });
+
     const pad = h(
       'div',
       { class: 'aw-touch-pad', role: 'group', 'aria-label': 'Touch controls' },
       fly,
       down,
+      runBtn,
       jump,
       survey,
     );
@@ -234,7 +389,20 @@ const panel: Panel = {
     const knob = h('div', { class: 'aw-touch-knob' });
     const stickEl = h('div', { class: 'aw-touch-stick', 'aria-hidden': 'true' }, knob);
     stickEl.hidden = true;
-    el.append(h('style', {}, CSS), pad, stickEl);
+    el.append(h('style', {}, CSS), speedWrap, pad, stickEl);
+
+    const syncFlySpeed = () => {
+      const canSetSpeed = typeof api.setFlySpeedLog10 === 'function';
+      const showSpeed = state.mode === 'fly' && canSetSpeed;
+      speedWrap.hidden = !showSpeed;
+      if (!showSpeed) return;
+      const log10 = clampFlySpeedLog10(state.flySpeedLog10 ?? DEFAULT_FLY_SPEED_LOG10);
+      const nextVal = String(log10);
+      if (speedInput.value !== nextVal) speedInput.value = nextVal;
+      const label = formatModeSpeed(10 ** log10);
+      if (speedVal.textContent !== label) speedVal.textContent = label;
+      setAttr(speedInput, 'aria-valuetext', label);
+    };
 
     const syncMode = () => {
       const flying = state.mode === 'fly';
@@ -244,7 +412,10 @@ const panel: Panel = {
       jump.textContent = flying ? 'Up' : 'Jump';
       jump.setAttribute('aria-label', flying ? 'Fly up' : 'Jump');
       if (!flying) releaseDown?.();
+      else releaseRun();
       down.hidden = !flying;
+      runBtn.hidden = flying;
+      syncFlySpeed();
     };
     syncMode();
 
@@ -276,6 +447,7 @@ const panel: Panel = {
         !Number.isFinite(s.y)
       ) {
         stickEl.hidden = true;
+        stickEl.classList.remove('aw-sprinting');
         return;
       }
       const d = s.radiusPx * 2;
@@ -285,6 +457,7 @@ const panel: Panel = {
         stickEl.style.width = `${d}px`;
         stickEl.style.height = `${d}px`;
       }
+      stickEl.classList.toggle('aw-sprinting', Boolean(s.sprinting));
       stickEl.style.transform = `translate(${s.originX - s.radiusPx}px, ${s.originY - s.radiusPx}px)`;
       let kx = s.x - s.originX;
       let ky = s.y - s.originY;
@@ -311,6 +484,7 @@ const panel: Panel = {
       render(changed) {
         if (destroyed) return;
         if (changed.size === 0 || changed.has('mode')) syncMode();
+        else if (changed.has('flySpeedLog10')) syncFlySpeed();
       },
       destroy() {
         destroyed = true;

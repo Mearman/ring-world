@@ -299,6 +299,8 @@ export const UI_CSS = `
 }
 .aw-toast.aw-show { opacity: 1; transform: translate(-50%, 0); }
 :where(.aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast { bottom: 64px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 116px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 152px; }
 .aw-ui.aw-locked .aw-panel {
   pointer-events: none;
   opacity: 0.78;
@@ -325,8 +327,12 @@ export const UI_CSS = `
 :where(.aw-ui:has(.aw-p-compass:not([hidden]):not(:empty))) .aw-lock-hint { top: 64px; }
 .aw-lock-hint[hidden] { display: none; }
 .aw-ui {
+  --aw-rh-help: 0px;
+  --aw-rh-options: 0px;
+  --aw-rh-tool-dock: 0px;
   --aw-rh-craft: 0px;
   --aw-rh-atlas: 0px;
+  --aw-rh-iv2: 0px;
   --aw-rh-privacy: 0px;
   --aw-rh-presence: 0px;
   --aw-lh-ring: 0px;
@@ -335,9 +341,13 @@ export const UI_CSS = `
   --aw-lh-controls: 0px;
   --aw-lh-presence: 0px;
 }
+.aw-ui:has(.aw-p-help:not([hidden])) { --aw-rh-help: 46px; }
+.aw-ui:has(.aw-p-options:not([hidden])) { --aw-rh-options: 46px; }
+.aw-ui:has(.aw-p-tool-dock:not([hidden])) { --aw-rh-tool-dock: 48px; }
 .aw-ui:has(.aw-p-craft:not([hidden])) { --aw-rh-craft: 112px; }
 .aw-ui:has(.aw-p-craft:not([hidden]) .aw-craft-instruments:not([hidden])) { --aw-rh-craft: 290px; }
 .aw-ui:has(.aw-p-atlas:not([hidden])) { --aw-rh-atlas: 60px; }
+.aw-ui:has(.aw-iv2-pill:not([hidden])) { --aw-rh-iv2: 54px; }
 .aw-ui:has(.aw-privacy-card:not([hidden])) { --aw-rh-privacy: 228px; }
 .aw-ui:has(.aw-p-presence:not([hidden])) { --aw-rh-presence: 52px; }
 .aw-ui:has(.aw-p-ring-picker:not([hidden])) { --aw-lh-ring: 58px; }
@@ -358,16 +368,65 @@ export const UI_CSS = `
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.36) transparent;
+  }
+  :where(.aw-ui .aw-bottom-left:has(> .aw-panel:not([hidden]):not(:empty))) {
+    pointer-events: auto;
+  }
+  .aw-ui.aw-locked .aw-bottom-left {
+    pointer-events: none;
   }
   .aw-ui .aw-bottom-left > .aw-panel {
     flex: 0 0 auto;
   }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    ) {
+    gap: 5px;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    )
+    > .aw-panel {
+    padding: 0.5em 0.78em;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    )
+    .aw-row
+    + .aw-row {
+    margin-top: 0.28em;
+  }
+  .aw-ui
+    .aw-bottom-left:has(
+      > .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+        ~ .aw-panel:not([hidden]):not(:empty)
+    )
+    button {
+    min-height: max(24px, 1.85em);
+    padding: 0.2em 0.62em;
+  }
 }
 .aw-panel.aw-p-perf-hud {
   max-height: max(
-    72px,
+    44px,
     calc(
-      100dvh - 116px - var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-privacy) -
+      100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) -
+        var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) - var(--aw-rh-privacy) -
         var(--aw-rh-presence)
     )
   );

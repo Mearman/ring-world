@@ -10,32 +10,59 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'aw-flight-deck-style';
 
-const FLIGHT_DECK_CSS = `
+export const FLIGHT_DECK_CSS = `
 .aw-flight-deck {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
   z-index: 18;
   width: min(368px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
+  max-height: calc(100vh - 108px);
   overflow-y: auto;
   box-sizing: border-box;
   border-radius: 12px;
-  padding: 12px 14px;
+  padding: 10px 12px;
   background: rgba(10, 15, 24, 0.88);
   color: #e8f1fb;
   border: 1px solid rgba(148, 197, 255, 0.28);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(10px);
-  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font: 12px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
-.aw-flight-deck[data-open='false'] {
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck {
+  bottom: 64px;
+  max-height: calc(100vh - 160px);
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck {
+  bottom: 116px;
+  max-height: calc(100vh - 212px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-flight-deck,
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck {
+  bottom: 152px;
+  max-height: calc(100vh - 248px);
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-flight-deck {
+  bottom: 188px;
+  max-height: calc(100vh - 284px);
+}
+@media (min-width: 720px) and (max-width: 1120px) {
+  .aw-flight-deck {
+    width: min(368px, max(240px, calc(100vw - 676px)));
+  }
+}
+.aw-flight-deck[data-open='false'],
+.aw-flight-deck[hidden] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-flight-deck,
+body.aw-clean .aw-flight-deck,
+.aw-ui.aw-clean .aw-flight-deck,
+body:has(.aw-ui.aw-clean) .aw-flight-deck {
   display: none;
 }
 .aw-fd-header {
@@ -80,6 +107,11 @@ body:has(.aw-ui.aw-clean) .aw-ui {
   background: rgba(88, 28, 135, 0.35);
   color: #f3e8ff;
 }
+.aw-fd-badge[data-status='microgravity'] {
+  border-color: rgba(129, 140, 248, 0.8);
+  background: rgba(49, 46, 129, 0.48);
+  color: #e0e7ff;
+}
 .aw-fd-close {
   appearance: none;
   border: 1px solid rgba(148, 197, 255, 0.3);
@@ -99,17 +131,18 @@ body:has(.aw-ui.aw-clean) .aw-ui {
 .aw-fd-adi {
   display: block;
   width: 100%;
+  max-width: 220px;
   height: auto;
   border-radius: 8px;
   border: 1px solid rgba(148, 197, 255, 0.24);
   background: #08101c;
-  margin-bottom: 10px;
+  margin: 0 auto 6px;
 }
 .aw-fd-profiles {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
   gap: 6px;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 .aw-fd-profile-btn {
   appearance: none;
@@ -133,8 +166,8 @@ body:has(.aw-ui.aw-clean) .aw-ui {
 .aw-fd-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 10px;
+  gap: 6px;
+  margin-bottom: 6px;
 }
 .aw-fd-card {
   border: 1px solid rgba(148, 197, 255, 0.16);
@@ -283,7 +316,8 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-flight-deck');
+  const root = el(doc, 'aside', 'aw-flight-deck');
+  root.setAttribute('data-panel', 'flight-deck');
   root.setAttribute('aria-label', 'Ringworld Flight Telemetry Deck');
   root.dataset.open = 'false';
   root.hidden = true;
@@ -548,7 +582,10 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
     hdgCard.sub.textContent = `P ${formatSigned(t.pitchDeg, 1)}° · R ${formatSigned(t.bankDeg, 1)}°`;
 
     ringCard.val.textContent = `${t.effectiveG.toFixed(3)} g`;
-    ringCard.sub.textContent = `Δg ${formatSigned(t.deltaCentrifugalG, 4)} · 2ωv ${t.coriolisTotalMps2.toFixed(3)} m/s²`;
+    ringCard.sub.textContent =
+      t.isCylinder && t.cylinderAxisRadiusM !== null
+        ? `AXIS r ${t.cylinderAxisRadiusM.toFixed(0)} m · 2ωv ${t.coriolisTotalMps2.toFixed(3)} m/s²`
+        : `Δg ${formatSigned(t.deltaCentrifugalG, 4)} · 2ωv ${t.coriolisTotalMps2.toFixed(3)} m/s²`;
 
     boostPctText.textContent = t.boostActive
       ? `${t.boostChargePct}% BOOST`
@@ -564,6 +601,14 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
       setStatus(
         `Vacuum regime (${t.altMslM.toFixed(0)} m MSL, density ${t.airDensity.toFixed(3)}).`,
       );
+    } else if (t.status === 'microgravity') {
+      const axisStr =
+        t.cylinderAxisRadiusM !== null ? `${t.cylinderAxisRadiusM.toFixed(0)} m` : '0 m';
+      setStatus(`Microgravity axis corridor (r = ${axisStr}, ${t.effectiveG.toFixed(2)} g).`);
+    } else if (t.status === 'boost') {
+      setStatus(`Boost active (${t.speedMps.toFixed(0)} m/s, capacitor ${t.boostChargePct}%).`);
+    } else if (root.dataset.open === 'true') {
+      setStatus('Flight telemetry deck open (Alt+Shift+F to hide).');
     }
   }
 

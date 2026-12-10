@@ -34,11 +34,30 @@ function buildId(command: string): string {
   }
 }
 
+const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+function buildCommitSha(): string {
+  const ci =
+    process.env.WORKERS_CI_COMMIT_SHA ?? process.env.CF_PAGES_COMMIT_SHA ?? process.env.GITHUB_SHA;
+  if (ci && COMMIT_SHA_RE.test(ci.trim())) return ci.trim().toLowerCase();
+  try {
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repo,
+      encoding: 'utf8',
+    }).trim();
+    return COMMIT_SHA_RE.test(sha) ? sha.toLowerCase() : '';
+  } catch {
+    return '';
+  }
+}
+
 export default defineConfig(({ command }) => ({
   define: {
     'import.meta.env.ARCWARD_BUILD': JSON.stringify(buildId(command)),
     // `off` in the GitHub Pages build (scripts/build-pages.mjs): there is no collector to send to.
     'import.meta.env.ARCWARD_TELEMETRY': JSON.stringify(process.env.ARCWARD_TELEMETRY ?? 'on'),
+    'import.meta.env.ARCWARD_BUILD_COMMIT': JSON.stringify(buildCommitSha()),
+    'import.meta.env.ARCWARD_BUILD_TIME': JSON.stringify(new Date().toISOString()),
   },
   // Workers are ES modules in development and in the build.
   worker: { format: 'es' },

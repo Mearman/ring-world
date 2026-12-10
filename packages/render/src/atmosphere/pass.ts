@@ -16,6 +16,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto, lightUniforms, lightWgsl } from '@arcward/light';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ringFraction } from '../frame/view.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
@@ -39,8 +40,32 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
 /** Full composed WGSL source for the LUT builder pass. */
 export const ATMOS_LUT_SHADER_WGSL = `${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${lutBodyWgsl}`;
 
-/** Full composed WGSL source for the aerial perspective screen pass. */
-export const ATMOS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${atmosphereBodyWgsl}`;
+/** Builds the aerial perspective screen WGSL, enabling `shader-f16` color math when supported. */
+export function buildAtmosShaderWgsl(useShaderF16 = false): string {
+  const body = useShaderF16
+    ? atmosphereBodyWgsl
+        .replace('alias hf = f32;', 'alias hf = f16;')
+        .replace('alias hvec3 = vec3<f32>;', 'alias hvec3 = vec3<f16>;')
+        .replace('alias hvec4 = vec4<f32>;', 'alias hvec4 = vec4<f16>;')
+    : atmosphereBodyWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${SKY_ATMOS_WGSL}\n${ATMOS_LUT_WGSL}\n${body}`;
+}
+
+/** Finite hue-preserving HDR in-scatter cap (matches `ATMOS_HDR_CAP` in `atmosphere.wgsl`). */
+export const ATMOS_HDR_CAP = 32;
+
+/** Full composed WGSL source for the aerial perspective screen pass (pure f32 fallback). */
+export const ATMOS_SHADER_WGSL = buildAtmosShaderWgsl(false);
+
+/** Full composed WGSL source for the aerial perspective screen pass (`shader-f16` color math). */
+export const ATMOS_SHADER_F16_WGSL = buildAtmosShaderWgsl(true);
+
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_BUF_COPY_DST = 0x8;
+const GPU_BUF_UNIFORM = 0x40;
+const GPU_TEX_BINDING = 0x4;
+const GPU_TEX_RENDER_ATTACHMENT = 0x10;
 
 const LUT_UNIFORM_FLOATS = 8; // 2 vec4s = 32 bytes
 const LUT_UNIFORM_BYTES = LUT_UNIFORM_FLOATS * 4;
@@ -57,7 +82,7 @@ const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
 const ATMOS_LUT_SATURATION_TAU = 20;
 const ATMOS_INSIDE_FAST_MAX_AIR_OVER_R = Math.fround(0.99);
 const ATMOS_SKY_LIGHT_EPS_F32 = Math.fround(1e-5);
-const ATMOS_VARIANT_SLOTS = 24;
+const ATMOS_VARIANT_SLOTS = 128;
 
 const ATMOS_COLOR_TARGETS: GPUColorTargetState[] = [
   {
@@ -80,30 +105,48 @@ const ATMOS_DEPTH_STENCIL: GPUDepthStencilState = {
 
 export type AtmosSlabMode = 0 | 1 | 2;
 export type AtmosSkyMode = 0 | 1 | 2;
+/** Specialized `ATMOS_LIGHT_KIND` override (`0 = squares`, `1 = orbital`, `2 = artificial`, `3 = dynamic`). */
+export type AtmosLightKind = 0 | 1 | 2 | 3;
+
+/** Maps a ring's lighting scheme to its `ATMOS_LIGHT_KIND` specialization index. */
+export function atmosLightKindForRing(ring: Pick<RingSpec, 'light'>): AtmosLightKind {
+  switch (ring.light.kind) {
+    case 'squares':
+      return 0;
+    case 'orbital':
+      return 1;
+    case 'artificial':
+      return 2;
+  }
+}
 
 /** Returns true when `m = ATMOS_LUT_MAX_M` already saturates `skyNearAtmosphere` (`tau >= 20`). */
 export function shouldClampAtmosLut(verticalTau: number): boolean {
   return Math.fround(verticalTau) * ATMOS_LUT_MAX_M >= ATMOS_LUT_SATURATION_TAU;
 }
 
-/** Encodes `(slabMode, skyMode, clampLut)` specialization overrides into a compact cache index. */
+/** Encodes `(slabMode, skyMode, clampLut, lightKind)` specialization overrides into a compact cache index. */
 export function atmosPipelineKey(
   slabMode: AtmosSlabMode,
   skyMode: AtmosSkyMode,
   clampLut: boolean,
+  lightKind: AtmosLightKind = 3,
 ): number {
-  return (slabMode << 3) | (skyMode << 1) | (clampLut ? 1 : 0);
+  return ((lightKind & 3) << 5) | (slabMode << 3) | (skyMode << 1) | (clampLut ? 1 : 0);
 }
 
-const DYNAMIC_ATMOS_KEY = atmosPipelineKey(0, 0, false);
+const DYNAMIC_ATMOS_KEY = atmosPipelineKey(0, 0, false, 3);
 
 /** Every pipeline key `selectAtmosPipelineKey` can return (all precompiled asynchronously in `init`). */
 export const PRECOMPILED_ATMOS_KEYS: readonly number[] = [
-  atmosPipelineKey(1, 1, true),
-  atmosPipelineKey(1, 2, true),
-  atmosPipelineKey(1, 1, false),
-  atmosPipelineKey(1, 2, false),
-  atmosPipelineKey(2, 2, true),
+  atmosPipelineKey(1, 1, true, 3),
+  atmosPipelineKey(1, 2, true, 3),
+  atmosPipelineKey(1, 1, false, 3),
+  atmosPipelineKey(1, 2, false, 3),
+  atmosPipelineKey(2, 2, true, 0),
+  atmosPipelineKey(2, 2, true, 1),
+  atmosPipelineKey(2, 2, true, 2),
+  atmosPipelineKey(2, 2, true, 3),
   DYNAMIC_ATMOS_KEY,
 ];
 
@@ -115,17 +158,19 @@ export function selectAtmosPipelineKey(
   rcF32: number,
   verticalTauF32: number,
   skyLightF32: number,
+  lightKind: AtmosLightKind = 3,
 ): number {
   if (insideNearSlabF32 <= 0.5) {
-    // Above/outside the local slab: m1 is identically 0, so collapse near-slab override axes.
-    return atmosPipelineKey(2, 2, true);
+    // Above/outside the local slab: m1 is identically 0, so collapse near-slab override axes
+    // and specialize the far-shell (m2) lighting branch on `ATMOS_LIGHT_KIND`.
+    return atmosPipelineKey(2, 2, true, lightKind);
   }
   if (!(airOverRF32 < ATMOS_INSIDE_FAST_MAX_AIR_OVER_R && airMinusHF32 >= 0 && rcF32 > 0)) {
     return DYNAMIC_ATMOS_KEY;
   }
   const clampLut = shouldClampAtmosLut(verticalTauF32);
   const skyMode: AtmosSkyMode = skyLightF32 > ATMOS_SKY_LIGHT_EPS_F32 ? 1 : 2;
-  return atmosPipelineKey(1, skyMode, clampLut);
+  return atmosPipelineKey(1, skyMode, clampLut, 3);
 }
 
 const SCATTER_BLEND_WGSL = /* wgsl */ `
@@ -203,6 +248,7 @@ export class AtmospherePass implements RenderPass {
   #lutRebuilds = 0;
   #lastEncodeCpuMs = 0;
   #enabled = true;
+  #useShaderF16 = false;
 
   // Cached LUT key: verticalTau + tintRGB(3) + starColor(3) = 7 floats.
   readonly #lastLutKey = new Float64Array(7);
@@ -267,6 +313,11 @@ export class AtmospherePass implements RenderPass {
     depthStencilAttachment: this.#depth,
   };
 
+  /** True when the active device enabled `shader-f16` aerial-perspective color math. */
+  get usingF16(): boolean {
+    return this.#useShaderF16;
+  }
+
   get stats(): AtmospherePassStats {
     return {
       lutRebuilds: this.#lutRebuilds,
@@ -302,19 +353,32 @@ export class AtmospherePass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
+      const stageVertex =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : GPU_STAGE_VERTEX;
+      const stageFragment =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : GPU_STAGE_FRAGMENT;
+      const bufUniformDst =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+          : GPU_BUF_UNIFORM | GPU_BUF_COPY_DST;
+      const texLutUsage =
+        typeof GPUTextureUsage !== 'undefined'
+          ? GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+          : GPU_TEX_RENDER_ATTACHMENT | GPU_TEX_BINDING;
+
       // 1. Create bind-group layouts & shader modules and compile ALL 8 render pipelines
       //    concurrently BEFORE allocating any GPU textures/buffers so stale or cancelled
       //    initializations never leak VRAM or pay 3 serial pipeline-compile stalls.
       const lutLayout = device.createBindGroupLayout({
         label: 'atmosphere lut',
-        entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }],
+        entries: [{ binding: 0, visibility: stageFragment, buffer: { type: 'uniform' } }],
       });
       const blendLayout = device.createBindGroupLayout({
         label: 'atmosphere scatter blend',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 0, visibility: stageFragment, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageFragment, texture: { sampleType: 'float' } },
+          { binding: 2, visibility: stageFragment, texture: { sampleType: 'float' } },
         ],
       });
       const layout = device.createBindGroupLayout({
@@ -322,21 +386,21 @@ export class AtmospherePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertex | stageFragment,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertex | stageFragment,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stageFragment,
             texture: { sampleType: 'depth' },
           },
-          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 3, visibility: stageFragment, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: stageFragment, sampler: { type: 'filtering' } },
         ],
       });
 
@@ -348,9 +412,10 @@ export class AtmospherePass implements RenderPass {
         label: 'atmosphere scatter blend',
         code: SCATTER_BLEND_WGSL,
       });
+      const useShaderF16 = Boolean(device.features?.has('shader-f16'));
       const module = device.createShaderModule({
         label: 'atmosphere',
-        code: ATMOS_SHADER_WGSL,
+        code: useShaderF16 ? ATMOS_SHADER_F16_WGSL : ATMOS_SHADER_WGSL,
       });
 
       const lutPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [lutLayout] });
@@ -393,7 +458,7 @@ export class AtmospherePass implements RenderPass {
 
       // 2. Allocate LUT textures (256x64 rgba16float x 4 = 512 KB VRAM), uniform buffers,
       //    sampler, and static bind groups only after #initToken is confirmed live.
-      const lutUsage = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
+      const lutUsage = texLutUsage;
       const lutSize = { width: ATMOS_LUT_WIDTH, height: ATMOS_LUT_HEIGHT };
       transmittanceTex = device.createTexture({
         label: 'atmosphere transmittance lut',
@@ -427,7 +492,7 @@ export class AtmospherePass implements RenderPass {
       lutParamsBuffer = device.createBuffer({
         label: 'atmosphere lut uniforms',
         size: LUT_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformDst,
       });
       const lutBindGroup = device.createBindGroup({
         label: 'atmosphere lut',
@@ -438,7 +503,7 @@ export class AtmospherePass implements RenderPass {
       blendParamsBuffer = device.createBuffer({
         label: 'atmosphere scatter blend uniforms',
         size: BLEND_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformDst,
       });
       const blendBindGroup = device.createBindGroup({
         label: 'atmosphere scatter blend',
@@ -453,7 +518,7 @@ export class AtmospherePass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'atmosphere uniforms',
         size: ATMOS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformDst,
       });
       const sampler = device.createSampler({
         label: 'atmosphere lut sampler',
@@ -465,6 +530,7 @@ export class AtmospherePass implements RenderPass {
 
       // Commit all resources atomically.
       this.#device = device;
+      this.#useShaderF16 = useShaderF16;
       this.#transmittanceTex = transmittanceTex;
       this.#dayScatterTex = dayScatterTex;
       this.#warmDeltaTex = warmDeltaTex;
@@ -549,11 +615,12 @@ export class AtmospherePass implements RenderPass {
     layout: GPUPipelineLayout,
     key: number,
   ): GPURenderPipelineDescriptor {
+    const lightKind = (key >> 5) & 3;
     const slabMode = (key >> 3) & 3;
     const skyMode = (key >> 1) & 3;
     const clampLut = (key & 1) !== 0 ? 1 : 0;
     return {
-      label: `atmosphere s${slabMode} k${skyMode} c${clampLut}`,
+      label: `atmosphere s${slabMode} k${skyMode} c${clampLut} l${lightKind}`,
       layout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -563,6 +630,7 @@ export class AtmospherePass implements RenderPass {
           ATMOS_SLAB_MODE: slabMode,
           ATMOS_SKY_MODE: skyMode,
           ATMOS_CLAMP_LUT: clampLut,
+          ATMOS_LIGHT_KIND: lightKind,
         },
         targets: ATMOS_COLOR_TARGETS,
       },
@@ -575,11 +643,11 @@ export class AtmospherePass implements RenderPass {
     this.#lutDirty = true;
   }
 
-  #rebuildLutsIfNeeded(device: GPUDevice, encoder: GPUCommandEncoder, ring: RingSpec): void {
+  #rebuildLutsIfNeeded(device: GPUDevice, encoder: GPUCommandEncoder, ring: RingSpec): boolean {
     const lutPipeline = this.#lutPipeline;
     const lutBindGroup = this.#lutBindGroup;
     const lutParamsBuffer = this.#lutParamsBuffer;
-    if (!lutPipeline || !lutBindGroup || !lutParamsBuffer) return;
+    if (!lutPipeline || !lutBindGroup || !lutParamsBuffer) return false;
 
     const verticalTau = finiteNonNeg(skyVerticalTau(ring));
     const tint = ring.atmosphere.tintRGB;
@@ -600,7 +668,7 @@ export class AtmospherePass implements RenderPass {
       k[4] !== s0 ||
       k[5] !== s1 ||
       k[6] !== s2;
-    if (!changed) return;
+    if (!changed) return false;
 
     const ld = this.#lutUniformData;
     ld[0] = verticalTau;
@@ -633,6 +701,7 @@ export class AtmospherePass implements RenderPass {
     this.#lutRebuilds++;
     this.#blendedDirty = true;
     this.#blendedWarmth = Number.NaN;
+    return true;
   }
 
   encode(ctx: FrameContext): void {
@@ -687,8 +756,10 @@ export class AtmospherePass implements RenderPass {
     }
 
     // Rebuild precomputed Hillaire LUTs only when ring atmosphere or star colour changes
-    // (after confirming the ring has a valid non-vacuum atmosphere).
-    this.#rebuildLutsIfNeeded(device, ctx.encoder, ring);
+    // (after confirming the ring has a valid non-vacuum atmosphere). Track whether any sub-pass
+    // ran on `ctx.encoder` since `ColorPassCoalescer` flushes an open `sharedColorPass` on any
+    // intervening `beginRenderPass`.
+    let ranSubPass = this.#rebuildLutsIfNeeded(device, ctx.encoder, ring);
 
     // Float64 camera & slab ratios on CPU (precision rule 5, zero heap allocations).
     const halfW = 0.5 * widthM;
@@ -733,6 +804,7 @@ export class AtmospherePass implements RenderPass {
         );
         let blendPass: GPURenderPassEncoder | null = null;
         try {
+          ranSubPass = true;
           blendPass = ctx.encoder.beginRenderPass(this.#blendPassDesc);
           blendPass.setPipeline(blendPipeline);
           blendPass.setBindGroup(0, blendBindGroup);
@@ -845,6 +917,7 @@ export class AtmospherePass implements RenderPass {
       d[2] ?? 0,
       d[7] ?? 0,
       d[24] ?? 0,
+      atmosLightKindForRing(ring),
     );
     const pipeline = this.#pipelines[variantKey] ?? this.#pipelines[DYNAMIC_ATMOS_KEY];
     if (!pipeline) {
@@ -860,18 +933,43 @@ export class AtmospherePass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
 
-    let pass: GPURenderPassEncoder | null = null;
-    try {
-      this.#color.view = ctx.colorView;
-      this.#depth.view = ctx.depthView;
-      pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(3);
-    } finally {
-      pass?.end();
-      this.#color.view = undefined as unknown as GPUTextureView;
-      this.#depth.view = undefined as unknown as GPUTextureView;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = !ranSubPass ? hifiCtx.sharedColorPass : undefined;
+    if (shared?.encoder && shared.hasDepth && shared.hasReadOnlyDepth) {
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3);
+    } else {
+      let pass: GPURenderPassEncoder | null = null;
+      try {
+        this.#color.view = ctx.colorView;
+        this.#depth.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        pass.draw(3);
+      } finally {
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+          this.#depth.view = undefined as unknown as GPUTextureView;
+        }
+      }
     }
 
     this.#lastEncodeCpuMs = performance.now() - t0;
@@ -916,6 +1014,7 @@ export class AtmospherePass implements RenderPass {
     this.#blendedDirty = true;
     this.#blendedWarmth = Number.NaN;
     this.#device = null;
+    this.#useShaderF16 = false;
   }
 }
 

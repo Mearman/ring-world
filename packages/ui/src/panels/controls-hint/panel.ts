@@ -18,7 +18,7 @@ const FRESH_HINTS: readonly Hint[] = [
   },
   {
     id: 'move',
-    text: 'Move with W A S D · press F to fly (Space up, C down · Scroll / [ ] speed · Shift 10x) · H hides UI.',
+    text: 'Move with W A S D (Shift sprints) · press F to fly (Space up, C down · Scroll / [ ] speed · Shift 10x) · H hides UI.',
   },
   {
     id: 'survey',
@@ -29,7 +29,7 @@ const FRESH_HINTS: readonly Hint[] = [
 const SHARED_HINTS: readonly Hint[] = [
   {
     id: 'shared-controls',
-    text: 'Click to look · W A S D move · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
+    text: 'Click to look · W A S D move (Shift sprints) · F fly (Scroll / [ ] speed · Shift 10x) · aim to survey · H hides UI.',
   },
 ];
 
@@ -41,7 +41,7 @@ const TOUCH_FRESH_HINTS: readonly Hint[] = [
   },
   {
     id: 'touch-move',
-    text: 'Left thumb moves. Fly takes off, Up and Down climb. Menu has time, ring and share.',
+    text: 'Left thumb moves (push edge to sprint). Fly takes off, Up/Down climb, slider scrubs speed. Menu has time, ring and share.',
   },
   {
     id: 'touch-survey',
@@ -52,7 +52,7 @@ const TOUCH_FRESH_HINTS: readonly Hint[] = [
 const TOUCH_SHARED_HINTS: readonly Hint[] = [
   {
     id: 'touch-shared-controls',
-    text: 'Left thumb moves, right thumb looks. Fly takes off, Survey reads what you aim at, Menu has the rest.',
+    text: 'Left thumb moves (push edge to sprint), right thumb looks. Fly takes off (slider scrubs speed), Survey reads aim, Menu has the rest.',
   },
 ];
 
@@ -61,6 +61,13 @@ export const CONTROLS_HINT_STYLE_ID = 'aw-controls-hint-style';
 export const CONTROLS_HINT_CSS = `
 .aw-panel.aw-p-controls-hint {
   max-width: min(26em, calc(100dvw - 24px));
+}
+.aw-panel.aw-p-controls-hint[hidden],
+html.aw-clean .aw-panel.aw-p-controls-hint,
+body.aw-clean .aw-panel.aw-p-controls-hint,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint,
+.aw-ui.aw-clean .aw-panel.aw-p-controls-hint {
+  display: none;
 }
 .aw-hint-text {
   margin: 0 0 0.5em;
@@ -77,9 +84,9 @@ export const CONTROLS_HINT_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-controls-hint,
   .aw-p-controls-hint * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
@@ -92,11 +99,18 @@ export const CONTROLS_HINT_CSS = `
   .aw-p-controls-hint .aw-hint-text {
     color: CanvasText;
   }
-  .aw-p-controls-hint button {
+  .aw-p-controls-hint button,
+  .aw-p-controls-hint button:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
+  }
+  .aw-p-controls-hint button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-p-controls-hint button:focus-visible {
     outline: 2px solid Highlight;

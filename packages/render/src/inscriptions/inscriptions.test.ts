@@ -1,16 +1,25 @@
 import { emptyViewState, type FrameContext } from '@arcward/core';
+import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { skyPresetById } from '../sky/presets.ts';
 import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
   createInscriptionPackScratch,
   generateProceduralInscriptions,
+  isInscriptionInOneillWindow,
   packVisibleInscriptionsInto,
 } from './batch.ts';
-import createInscriptionPass, { INSCRIPTIONS_SHADER_WGSL, type InscriptionPass } from './pass.ts';
+import createInscriptionPass, {
+  buildInscriptionsShaderWgsl,
+  INSCRIPTIONS_HDR_CAP,
+  INSCRIPTIONS_SHADER_F16_WGSL,
+  INSCRIPTIONS_SHADER_WGSL,
+  type InscriptionPass,
+} from './pass.ts';
 import {
   GLYPH_ATLAS_HEIGHT,
   GLYPH_ATLAS_WIDTH,
@@ -188,10 +197,10 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
   it('guards depth/normalRough dimensions and chisel/sun normalize lengths in WGSL (#1476)', () => {
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (nrDims.x > 0 && nrDims.y > 0)');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(chiselLen2, 1e-8))');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, 1e-8))');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('chiselLen2 > 1e-8');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('sunLen2 > 1e-8');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(chiselLen2, insf16(1e-4)))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, insf16(1e-4)))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('chiselLen2 > insf16(1e-4)');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('sunLen2 > insf16(1e-4)');
   });
 
   it('supports re-init after destroy, destroys old resources on repeated init, skips stale normalRoughness when prepassRan is false, and clears colorAttachment.view on beginRenderPass throw (#1476)', async () => {
@@ -249,7 +258,7 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
         }) as unknown as GPUDevice;
 
       const device = makeDevice();
-      const ring = debugRing();
+      const ring = skyPresetById('orbital').spec;
       const pass = createInscriptionPass() as InscriptionPass;
       pass.setInscriptions([
         {
@@ -478,6 +487,419 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       expect(INSCRIPTIONS_SHADER_WGSL).toContain('CUBE_CORNERS');
       expect(INSCRIPTIONS_SHADER_WGSL).toContain('slot * 43u');
       pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('specializes InscriptionPass asynchronously by (hasNr, hasDecoded, reducedMotion, sunLit), populates pulseTrig, and cancels stale compiles on destroy', async () => {
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_USE_SPEC: bool = false;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_HAS_NR: bool = true;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_HAS_DECODED: bool = true;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_REDUCED_MOTION: bool = false;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('override INSC_SUN_LIT: bool = true;');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('pulseTrig: vec4<f32>,');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+
+    try {
+      const pipelineCalls: Array<{
+        label?: string;
+        constants?: Record<string, number>;
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      const setPipelines: GPURenderPipeline[] = [];
+      const paramsWrites: number[][] = [];
+      let paramsBufferRef: GPUBuffer | null = null;
+      const basePipe = { id: 'base' } as unknown as GPURenderPipeline;
+      const specNoNr = { id: 'spec-nonr-night' } as unknown as GPURenderPipeline;
+      const specDay = { id: 'spec-nr-day' } as unknown as GPURenderPipeline;
+
+      const device = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) =>
+          new Promise<GPURenderPipeline>((resolve, reject) => {
+            pipelineCalls.push({
+              label: desc.label,
+              constants: desc.fragment?.constants,
+              resolve,
+              reject,
+            });
+          }),
+        createBuffer: (desc: GPUBufferDescriptor) => {
+          const buf = { destroy: () => {} } as unknown as GPUBuffer;
+          if (desc.label === 'inscriptions-params') paramsBufferRef = buf;
+          return buf;
+        },
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: (buf: GPUBuffer, _off: number, data: ArrayBufferView | ArrayBuffer) => {
+            if (buf === paramsBufferRef && data instanceof Float32Array) {
+              paramsWrites.push([...data]);
+            }
+          },
+          writeTexture: () => {},
+        },
+      } as unknown as GPUDevice;
+
+      const ring = skyPresetById('orbital').spec;
+      const pass = createInscriptionPass() as InscriptionPass;
+      pass.setRing(ring);
+      pass.setInscriptions([
+        { siteId: 'p', pos: { ts0: 0, s: 5, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+
+      const initPromise = pass.init(device, ring);
+      expect(pipelineCalls).toHaveLength(1);
+      expect(pipelineCalls[0]?.constants).toEqual({ INSC_USE_SPEC: 0 });
+      pipelineCalls[0]?.resolve(basePipe);
+      await initPromise;
+
+      const makeCtx = (prepassRan: boolean, timeS: number): HifiFrameContext =>
+        ({
+          device,
+          encoder: {
+            beginRenderPass: () => ({
+              setPipeline: (p: GPURenderPipeline) => setPipelines.push(p),
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {},
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          width: 1280,
+          height: 720,
+          timeS,
+          quality: 'high',
+          prepassRan,
+          targets: prepassRan
+            ? ({
+                views: { normalRoughness: { id: 'nr' } },
+              } as unknown as HifiFrameContext['targets'])
+            : undefined,
+        }) as unknown as HifiFrameContext;
+
+      const nightTimeS = timeForDayFraction(ring, 0, 0);
+      const dayTimeS = timeForDayFraction(ring, 0, 0.5);
+      // Frame 1 at night without normalRoughness/decoded: falls back to base, kicks off 1 async spec compile.
+      pass.encode(makeCtx(false, nightTimeS));
+      pass.encode(makeCtx(false, nightTimeS));
+      expect(pipelineCalls).toHaveLength(2);
+      expect(pipelineCalls[1]?.constants).toEqual({
+        INSC_USE_SPEC: 1,
+        INSC_HAS_NR: 0,
+        INSC_HAS_DECODED: 0,
+        INSC_REDUCED_MOTION: 0,
+        INSC_SUN_LIT: 0,
+      });
+      expect(setPipelines).toEqual([basePipe, basePipe]);
+
+      pipelineCalls[1]?.resolve(specNoNr);
+      await Promise.resolve();
+      pass.encode(makeCtx(false, nightTimeS));
+      expect(setPipelines[2]).toBe(specNoNr);
+
+      // Rejection on a secondary combo recovers cleanly and retries later.
+      pass.setDecodedConcepts(['station']);
+      pass.encode(makeCtx(true, dayTimeS));
+      expect(pipelineCalls).toHaveLength(3);
+      expect(pipelineCalls[2]?.constants).toEqual({
+        INSC_USE_SPEC: 1,
+        INSC_HAS_NR: 1,
+        INSC_HAS_DECODED: 1,
+        INSC_REDUCED_MOTION: 0,
+        INSC_SUN_LIT: 1,
+      });
+      const lastParams = paramsWrites[paramsWrites.length - 1] ?? [];
+      expect(lastParams).toHaveLength(8);
+      expect(lastParams[0]).toBe(1);
+      expect(lastParams[4]).toBeCloseTo(Math.sin(dayTimeS * 1.256637), 5);
+      expect(lastParams[7]).toBeCloseTo(Math.sin(dayTimeS * 1.256637 + 2.1), 5);
+
+      pipelineCalls[2]?.reject(new Error('transient compile fail'));
+      await Promise.resolve();
+      await Promise.resolve();
+      pass.encode(makeCtx(true, dayTimeS));
+      expect(pipelineCalls).toHaveLength(4);
+
+      // Destroy cancels stale resolve so a subsequent init doesn't leak old pipeline.
+      pass.destroy();
+      pipelineCalls[3]?.resolve(specDay);
+      await Promise.resolve();
+
+      const reinit = pass.init(device, ring);
+      expect(pipelineCalls).toHaveLength(5);
+      pipelineCalls[4]?.resolve(basePipe);
+      await reinit;
+      pass.encode(makeCtx(true, dayTimeS));
+      expect(setPipelines[setPipelines.length - 1]).toBe(basePipe);
+      expect(pipelineCalls).toHaveLength(6);
+      pipelineCalls[5]?.resolve(specDay);
+      await Promise.resolve();
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('gates shader-f16 with pure-f32 fallback, drops TBDR-blocking discards, guards missing frameUniforms, and applies dynres viewport + throw cleanup', async () => {
+    const f32Wgsl = buildInscriptionsShaderWgsl(false);
+    const f16Wgsl = buildInscriptionsShaderWgsl(true);
+    expect(INSCRIPTIONS_SHADER_WGSL).toBe(f32Wgsl);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias insf16 = f32;');
+    expect(f32Wgsl).not.toContain('discard;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias insf16 = f16;');
+    expect(f16Wgsl).toContain('alias insvec3 = vec3<f16>;');
+    expect(f16Wgsl).not.toContain('discard;');
+
+    const prevUsage = (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage;
+    const prevBufUsage = (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage;
+    const prevStage = (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage;
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+
+    try {
+      const shaderCodes: string[] = [];
+      const mkDevice = (hasF16: boolean) =>
+        ({
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createShaderModule: (d: GPUShaderModuleDescriptor) => {
+            shaderCodes.push(d.code);
+            return {};
+          },
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createRenderPipelineAsync: async () => ({}),
+          createBuffer: () => ({ destroy: () => {} }),
+          createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+          createSampler: () => ({}),
+          createBindGroup: () => ({}),
+          queue: { writeBuffer: () => {}, writeTexture: () => {} },
+        }) as unknown as GPUDevice;
+
+      const ring = skyPresetById('orbital').spec;
+      const pNoF16 = createInscriptionPass() as InscriptionPass;
+      await pNoF16.init(mkDevice(false), ring);
+      expect(shaderCodes[0]).not.toContain('enable f16;');
+      pNoF16.destroy();
+
+      const pWithF16 = createInscriptionPass() as InscriptionPass;
+      await pWithF16.init(mkDevice(true), ring);
+      expect(shaderCodes[1]).toContain('enable f16;');
+
+      pWithF16.setInscriptions([
+        { siteId: 'vp', pos: { ts0: 0, s: 6, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+
+      const viewports: number[][] = [];
+      const scissors: number[][] = [];
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      let throwOnEnd = false;
+      const makeCtx = (withTargets: boolean, withFrameUniforms = true): HifiFrameContext =>
+        ({
+          device: mkDevice(true),
+          encoder: {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              lastDesc = desc;
+              return {
+                setViewport: (...args: number[]) => viewports.push(args),
+                setScissorRect: (...args: number[]) => scissors.push(args),
+                setPipeline: () => {},
+                setBindGroup: () => {},
+                draw: () => {},
+                end: () => {
+                  if (throwOnEnd) throw new Error('end fail');
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: withFrameUniforms ? ({} as GPUBuffer) : undefined,
+          view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          width: 1280,
+          height: 720,
+          timeS: 1,
+          quality: 'high',
+          ...(withTargets
+            ? { targets: { internalWidth: 960, internalHeight: 540, views: {} } }
+            : {}),
+        }) as unknown as HifiFrameContext;
+
+      // Skips cleanly when frameUniforms is missing.
+      pWithF16.encode(makeCtx(true, false));
+      expect(pWithF16.stats.lastDrawCalls).toBe(0);
+
+      // Uses internal dynres target when present, fallback ctx.width/height when absent.
+      pWithF16.encode(makeCtx(true, true));
+      pWithF16.encode(makeCtx(false, true));
+      expect(viewports).toEqual([
+        [0, 0, 960, 540, 0, 1],
+        [0, 0, 1280, 720, 0, 1],
+      ]);
+      expect(scissors).toEqual([
+        [0, 0, 960, 540],
+        [0, 0, 1280, 720],
+      ]);
+
+      // Resets BOTH colorAttachment.view and depthStencilAttachment.view if end() throws.
+      throwOnEnd = true;
+      expect(() => pWithF16.encode(makeCtx(true, true))).toThrow('end fail');
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      const depthAtt = (lastDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment;
+      expect(colorAtt?.view).toBeUndefined();
+      expect(depthAtt?.view).toBeUndefined();
+
+      pWithF16.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+      void prevUsage;
+      void prevBufUsage;
+      void prevStage;
+    }
+  });
+
+  it('excludes O’Neill Option B glass strips (even 6 & odd 3 bands), enforces WGSL hygiene, exposes usingF16, and settles waitForPendingPipelines()', async () => {
+    expect(INSCRIPTIONS_HDR_CAP).toBeLessThanOrEqual(1.65);
+    expect(INSCRIPTIONS_SHADER_F16_WGSL).toContain('enable f16;');
+    for (const wgsl of [INSCRIPTIONS_SHADER_WGSL, INSCRIPTIONS_SHADER_F16_WGSL]) {
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
+      for (const m of wgsl.matchAll(
+        /\bsmoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option B glass window exclusion for BOTH even (6) and odd (3) bands.
+    for (const bands of [6, 3]) {
+      const cyl = {
+        ...debugRing(),
+        radiusM: 3200,
+        circumferenceM: 20_480,
+        widthM: 24_000,
+        ends: 'caps' as const,
+        bands,
+      };
+      const landPos = { ts0: 0, s: cyl.circumferenceM * (1 / 12), u: 0, h: 4 };
+      const winPos = { ts0: 0, s: cyl.circumferenceM * (3 / 12), u: 0, h: 4 };
+      expect(isInscriptionInOneillWindow(cyl, landPos, 2)).toBe(false);
+      expect(isInscriptionInOneillWindow(cyl, winPos, 2)).toBe(true);
+
+      const scratch = createInscriptionPackScratch(16);
+      const count = packVisibleInscriptionsInto(
+        [
+          { siteId: 'land', pos: landPos, concepts: ['station', 'rim'] },
+          { siteId: 'glass', pos: winPos, concepts: ['gate', 'sun'] },
+        ],
+        landPos,
+        cyl.circumferenceM,
+        new Set(['station']),
+        scratch,
+        1,
+        10_000,
+        cyl,
+      );
+      expect(count).toBe(1);
+
+      const generated = generateProceduralInscriptions(cyl, landPos, 8, 2500);
+      for (const item of generated) {
+        expect(isInscriptionInOneillWindow(cyl, item.pos, 0)).toBe(false);
+      }
+    }
+
+    // waitForPendingPipelines() settles normal async compilation and unblocks cleanly on destroy().
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    try {
+      let resolveSpec!: (pipe: unknown) => void;
+      let calls = 0;
+      const device = {
+        features: new Set(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => {
+          calls++;
+          if (calls === 1) return Promise.resolve({ id: 'base' });
+          return new Promise((resolve) => {
+            resolveSpec = resolve;
+          });
+        },
+        createBuffer: () => ({ destroy: () => {} }),
+        createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {}, writeTexture: () => {} },
+      } as unknown as GPUDevice;
+
+      const pass = createInscriptionPass() as InscriptionPass;
+      const ring = skyPresetById('orbital').spec;
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(true);
+      pass.setInscriptions([
+        { siteId: 's1', pos: { ts0: 0, s: 6, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+      const ctx = {
+        device,
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport: () => {},
+            setScissorRect: () => {},
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        width: 1280,
+        height: 720,
+        timeS: 1,
+        quality: 'high',
+      } as unknown as HifiFrameContext;
+
+      pass.encode(ctx);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitP = pass.waitForPendingPipelines();
+      resolveSpec({ id: 'spec' });
+      await waitP;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      // Destroying while a new specialization is pending resolves waitForPendingPipelines() immediately.
+      pass.setDecodedConcepts(['station']);
+      pass.encode(ctx);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitDestroyP = pass.waitForPendingPipelines();
+      pass.destroy();
+      await waitDestroyP;
+      expect(pass.usingF16).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }

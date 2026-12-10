@@ -1,7 +1,7 @@
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   attachBuildingRenderBridge,
   type BuildingRenderBatchPayload,
@@ -11,6 +11,20 @@ import {
 import { type BuildingStateSnapshot, createBuildingInstanceBuffer } from './types.ts';
 
 class FakeScope extends EventTarget {}
+
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
+}
 
 function makeSnapshot(rk: string, count: number): BuildingStateSnapshot {
   const parts = createBuildingInstanceBuffer(Math.max(4, count));
@@ -86,8 +100,9 @@ describe('building render-bridge (#1717)', () => {
     // Buffer batch sent BEFORE onPasses arrives, then replay on registration.
     const sender = createBuildingRenderSender(channel.port1);
     const snap = makeSnapshot(rkA, 3);
-    sender.send(snap, true);
-    await new Promise((r) => setTimeout(r, 20));
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(snap, true);
+    });
 
     hooks.onPasses?.([mockPass], specA);
     expect(reducedStates.at(-1)).toBe(true);
@@ -97,17 +112,17 @@ describe('building render-bridge (#1717)', () => {
     expect(received.at(-1)?.enclosed[0]).toBe(1);
 
     // Mismatched ring batch is ignored; clear zeros out pass state.
-    sender.send(makeSnapshot(rkB, 2), false);
-    await new Promise((r) => setTimeout(r, 20));
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(makeSnapshot(rkB, 2), false);
+    });
     expect(received.at(-1)?.ringKey).toBe(rkA);
 
     sender.clear(rkA);
-    await new Promise((r) => setTimeout(r, 20));
-    expect(received.at(-1)).toBeNull();
+    await vi.waitFor(() => expect(received.at(-1)).toBeNull(), { interval: 1 });
 
     // Switching ring clears any cached batch cleanly.
     sender.send(makeSnapshot(rkA, 2), false);
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.waitFor(() => expect(received.at(-1)?.count).toBe(2), { interval: 1 });
     hooks.onRing?.(specB);
     expect(received.at(-1)).toBeNull();
 
@@ -126,7 +141,7 @@ describe('building render-bridge (#1717)', () => {
       () => {
         for (let i = 0; i < 20; i++) sender.send(snap, false);
       },
-      { rounds: 4, warmups: 1, pauseMs: 10 },
+      { rounds: 4, warmups: 1, pauseMs: 5 },
     );
     const perPostMs = m.normalisedMs / 20;
     console.info(

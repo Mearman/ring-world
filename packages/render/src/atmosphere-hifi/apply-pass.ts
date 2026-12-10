@@ -9,15 +9,21 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { SKY_ATMOS_WGSL } from '../sky/atmosphere.ts';
 import { clampSkyBasinHeightM, ringAirThicknessM } from '../sky/geometry.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import applyBodyWgsl from './apply.wgsl?raw';
 import commonWgsl from './common.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
+import { hifiPrecisionHeaderWgsl } from './wgsl-precision.ts';
 
-export const HIFI_APPLY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
+/** Builds the order-300 aerial-perspective apply shader with `f16` or `f32` color aliases. */
+export function buildHifiApplyShaderWgsl(useF16 = false): string {
+  return `${hifiPrecisionHeaderWgsl(useF16)}\n${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${commonWgsl}\n${applyBodyWgsl}`;
+}
+
+export const HIFI_APPLY_SHADER_WGSL = buildHifiApplyShaderWgsl(false);
 
 export class AtmosphereHifiApplyPass implements RenderPass {
   readonly name = 'atmo-hifi-apply';
@@ -28,6 +34,10 @@ export class AtmosphereHifiApplyPass implements RenderPass {
   #initToken = 0;
   #pipelineGeneral: GPURenderPipeline | null = null;
   #pipelineInsideAir: GPURenderPipeline | null = null;
+  #pipelineGeneralRoDepth: GPURenderPipeline | null = null;
+  #pipelineInsideAirRoDepth: GPURenderPipeline | null = null;
+  #shaderModule: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
@@ -60,16 +70,21 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     mod: GPUShaderModule,
     pipelineLayout: GPUPipelineLayout,
     insideAir: boolean,
+    roDepth = false,
   ): GPURenderPipelineDescriptor {
-    const constants = { HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0 };
+    const vsConstants = { HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0 };
+    const fsConstants = roDepth
+      ? { HIFI_APPLY_INSIDE_AIR: insideAir ? 1 : 0, HIFI_APPLY_HW_DEPTH: 1 }
+      : vsConstants;
+    const baseLabel = insideAir ? 'atmo-hifi apply (inside-air)' : 'atmo-hifi apply';
     return {
-      label: insideAir ? 'atmo-hifi apply (inside-air)' : 'atmo-hifi apply',
+      label: roDepth ? `${baseLabel} [ro-depth]` : baseLabel,
       layout: pipelineLayout,
-      vertex: { module: mod, entryPoint: 'vs', constants },
+      vertex: { module: mod, entryPoint: 'vs', constants: vsConstants },
       fragment: {
         module: mod,
         entryPoint: 'fs',
-        constants,
+        constants: fsConstants,
         targets: [
           {
             format: SCENE_COLOR_FORMAT,
@@ -81,7 +96,35 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         ],
       },
       primitive: { topology: 'triangle-list' },
+      ...(roDepth
+        ? {
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'not-equal',
+            },
+          }
+        : {}),
     };
+  }
+
+  #getOrCreateRoDepthPipeline(device: GPUDevice, insideAir: boolean): GPURenderPipeline | null {
+    const existing = insideAir ? this.#pipelineInsideAirRoDepth : this.#pipelineGeneralRoDepth;
+    if (existing) return existing;
+    const mod = this.#shaderModule;
+    const pipelineLayout = this.#pipelineLayout;
+    if (!mod || !pipelineLayout || typeof device.createRenderPipeline !== 'function') {
+      return null;
+    }
+    const created = device.createRenderPipeline(
+      this.#pipelineDesc(mod, pipelineLayout, insideAir, true),
+    );
+    if (insideAir) {
+      this.#pipelineInsideAirRoDepth = created;
+    } else {
+      this.#pipelineGeneralRoDepth = created;
+    }
+    return created;
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -110,9 +153,10 @@ export class AtmosphereHifiApplyPass implements RenderPass {
         { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       ],
     });
+    const useF16 = Boolean(device.features?.has('shader-f16'));
     const mod = device.createShaderModule({
       label: 'atmo-hifi apply',
-      code: HIFI_APPLY_SHADER_WGSL,
+      code: buildHifiApplyShaderWgsl(useF16),
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
     const compile = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
@@ -126,6 +170,8 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     if (this.#initToken !== token) return;
     this.#device = device;
     this.#layout = layout;
+    this.#shaderModule = mod;
+    this.#pipelineLayout = pipelineLayout;
     this.#pipelineGeneral = pipelineGeneral;
     this.#pipelineInsideAir = pipelineInsideAir;
   }
@@ -227,17 +273,22 @@ export class AtmosphereHifiApplyPass implements RenderPass {
 
     const pipeline = insideAir ? pipelineInsideAir : pipelineGeneral;
     const shared = hifiCtx.sharedColorPass;
-    if (shared && !shared.hasDepth) {
-      if (typeof shared.encoder.setViewport === 'function') {
-        shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+    if (shared && (!shared.hasDepth || shared.hasReadOnlyDepth === true)) {
+      const sharedPipeline = shared.hasDepth
+        ? this.#getOrCreateRoDepthPipeline(device, insideAir)
+        : pipeline;
+      if (sharedPipeline) {
+        if (typeof shared.encoder.setViewport === 'function') {
+          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
+        }
+        if (typeof shared.encoder.setScissorRect === 'function') {
+          shared.encoder.setScissorRect(0, 0, fbW, fbH);
+        }
+        shared.encoder.setPipeline(sharedPipeline);
+        shared.encoder.setBindGroup(0, this.#bindGroup);
+        shared.encoder.draw(3);
+        return;
       }
-      if (typeof shared.encoder.setScissorRect === 'function') {
-        shared.encoder.setScissorRect(0, 0, fbW, fbH);
-      }
-      shared.encoder.setPipeline(pipeline);
-      shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3);
-      return;
     }
 
     let pass: GPURenderPassEncoder | null = null;
@@ -261,6 +312,10 @@ export class AtmosphereHifiApplyPass implements RenderPass {
     this.#prepare.reset();
     this.#pipelineGeneral = null;
     this.#pipelineInsideAir = null;
+    this.#pipelineGeneralRoDepth = null;
+    this.#pipelineInsideAirRoDepth = null;
+    this.#shaderModule = null;
+    this.#pipelineLayout = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

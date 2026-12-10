@@ -1,6 +1,13 @@
 import type { RingOverrides, WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { formatAddress, parseAddress } from './address.ts';
+import {
+  formatAddress,
+  isSharedAddress,
+  parseAddress,
+  toggleSharedAddress,
+  toSharedAddress,
+  toUntouchedAddress,
+} from './address.ts';
 import { encodeSector } from './sector.ts';
 import { seeded } from './test-rand.ts';
 
@@ -58,6 +65,78 @@ describe('examples from 07', () => {
   });
 });
 
+describe('shared world addresses (/w/)', () => {
+  it('parses /w/<ring>, /w/<ring>/<sector>, and /w/<ring>/<sector>/<x>,<y>', () => {
+    expect(ok('/w/amber-hollow')).toEqual({
+      ring: 'amber-hollow',
+      shared: true,
+      overrides: {},
+      flags: [],
+    });
+    expect(ok('/w/amber-hollow/tavu-mirel')).toEqual({
+      ring: 'amber-hollow',
+      shared: true,
+      sector: 'tavu-mirel',
+      overrides: {},
+      flags: [],
+    });
+    expect(
+      ok('/w/Amber%20Hollow/TAVU-MIREL/4821.3,-112.8?t=0.82&look=270,15&alt=1200&gen=2'),
+    ).toEqual({
+      ring: 'amber-hollow',
+      shared: true,
+      sector: 'tavu-mirel',
+      x: 4821.3,
+      y: -112.8,
+      t: 0.82,
+      look: [270, 15],
+      alt: 1200,
+      gen: '2',
+      overrides: {},
+      flags: [],
+    });
+  });
+
+  it('formats /w/ links canonically and preserves /r/ default when shared is omitted or false', () => {
+    const sharedLink = '/w/amber-hollow/tavu-mirel/10.5,-2?t=0.5&class=great&flags=hud';
+    const parsed = ok(sharedLink);
+    expect(parsed.shared).toBe(true);
+    expect(formatAddress(parsed)).toBe(sharedLink);
+    expect(formatAddress({ ring: 'amber-hollow', shared: false, overrides: {}, flags: [] })).toBe(
+      '/r/amber-hollow',
+    );
+    expect(formatAddress({ ring: 'amber-hollow', overrides: {}, flags: [] })).toBe(
+      '/r/amber-hollow',
+    );
+    expect(formatAddress(ok('https://arcward.app/w/amber-hollow/tavu-mirel/?t=0.5#spot'))).toBe(
+      '/w/amber-hollow/tavu-mirel?t=0.5',
+    );
+    const nonAscii = formatAddress({ ring: '東京', shared: true, overrides: {}, flags: [] });
+    expect(nonAscii).toBe(`/w/${encodeURIComponent('東京')}`);
+    expect(ok(nonAscii)).toEqual({ ring: '東京', shared: true, overrides: {}, flags: [] });
+  });
+
+  it('switches cleanly between /r/ and /w/ at the same spot without mutating the original', () => {
+    const untouched = ok('/r/amber-hollow/tavu-mirel/1.5,-2?t=0.25&flags=hud');
+    expect(isSharedAddress(untouched)).toBe(false);
+
+    const shared = toSharedAddress(untouched);
+    expect(isSharedAddress(shared)).toBe(true);
+    expect(isSharedAddress(untouched)).toBe(false);
+    expect(formatAddress(shared)).toBe('/w/amber-hollow/tavu-mirel/1.5,-2?t=0.25&flags=hud');
+    expect(ok(formatAddress(shared))).toEqual(shared);
+
+    const back = toUntouchedAddress(shared);
+    expect(isSharedAddress(back)).toBe(false);
+    expect('shared' in back).toBe(false);
+    expect(back).toEqual(untouched);
+    expect(formatAddress(back)).toBe('/r/amber-hollow/tavu-mirel/1.5,-2?t=0.25&flags=hud');
+
+    expect(toggleSharedAddress(untouched)).toEqual(shared);
+    expect(toggleSharedAddress(shared)).toEqual(untouched);
+  });
+});
+
 describe('overrides', () => {
   it.each([
     ['day=30h', 108_000, 'day=30h'],
@@ -106,13 +185,42 @@ describe('overrides', () => {
   it('ignores unknown parameters', () => {
     expect(formatAddress(ok('/r/x?utm_source=chat&t=0.5'))).toBe('/r/x?t=0.5');
   });
+
+  it('parses and canonically formats ?ends=rim|caps and ?bands=<1 | even 2..12>, omitting defaults (#2219)', () => {
+    const banded = ok('/r/island-three?ends=caps&bands=6');
+    expect(banded.overrides).toEqual({ ends: 'caps', bands: 6 });
+    expect(formatAddress(banded)).toBe('/r/island-three?ends=caps&bands=6');
+
+    const capped = ok('/w/island-three/tavu-mirel/1.5,-0.5?ends=caps&bands=1');
+    expect(capped.overrides).toEqual({ ends: 'caps' });
+    expect(formatAddress(capped)).toBe('/w/island-three/tavu-mirel/1.5,-0.5?ends=caps');
+
+    // Explicit defaults match untouched open rings cleanly with no overrides emitted.
+    expect(ok('/r/amber-hollow?ends=rim&bands=1')).toEqual(ok('/r/amber-hollow'));
+    expect(formatAddress(ok('/r/amber-hollow?ends=rim&bands=1'))).toBe('/r/amber-hollow');
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        overrides: { ends: 'rim', bands: 1 },
+        flags: [],
+      }),
+    ).toBe('/r/amber-hollow');
+
+    for (const b of [2, 4, 6, 8, 10, 12] as const) {
+      const a = ok(`/r/cyl?ends=caps&bands=${b}`);
+      expect(a.overrides).toEqual({ ends: 'caps', bands: b });
+      expect(formatAddress(a)).toBe(`/r/cyl?ends=caps&bands=${b}`);
+    }
+  });
 });
 
 describe('canonical form', () => {
   it('orders parameters t, look, alt, gen, overrides, flags', () => {
-    const a = ok('/r/x?flags=b,a&star=red&g=1&gen=2&alt=10&look=90,0&t=0.25&class=small');
+    const a = ok(
+      '/r/x?flags=b,a&bands=6&ends=caps&star=red&g=1&gen=2&alt=10&look=90,0&t=0.25&class=small',
+    );
     expect(formatAddress(a)).toBe(
-      '/r/x?t=0.25&look=90,0&alt=10&gen=2&class=small&g=1&star=red&flags=a,b',
+      '/r/x?t=0.25&look=90,0&alt=10&gen=2&class=small&g=1&star=red&ends=caps&bands=6&flags=a,b',
     );
   });
 
@@ -171,7 +279,15 @@ describe('errors', () => {
     ['/r/x/tavu-mirel/a,b', 'bad position'],
     ['/r/x/tavu-mirel/1,2,3', 'bad position'],
     ['/r/x/tavu-mirel/1,2/more', 'too many'],
-    ['/w/x', 'shared world'],
+    ['/w/', 'missing ring name'],
+    ['/w', 'missing ring name'],
+    ['/w/!!!', 'missing ring name'],
+    ['/w/x/not-asector', 'unknown sector'],
+    ['/w/x/tavu-mirek', 'unknown sector'],
+    ['/w/x/tavu-mirel/1', 'bad position'],
+    ['/w/x/tavu-mirel/a,b', 'bad position'],
+    ['/w/x/tavu-mirel/1,2/more', 'too many'],
+    ['/W/x', 'not a ring address'],
   ])('%s', (s, message) => {
     const a = parseAddress(s);
     expect('error' in a && a.error).toContain(message);
@@ -197,6 +313,7 @@ describe('round trip', () => {
       '-',
     );
     const a: WorldAddress = { ring, overrides: {}, flags: [] };
+    if (maybe(rand)) a.shared = true;
     if (maybe(rand)) {
       a.sector = encodeSector(Math.floor(rand() * 2 ** 32), Math.floor(rand() * 2 ** 16) - 2 ** 15);
       if (maybe(rand)) {
@@ -221,6 +338,8 @@ describe('round trip', () => {
     if (maybe(rand)) {
       o.starClass = pick(rand, ['yellow', 'orange', 'red', 'white', 'binary', 'blue-giant']);
     }
+    if (maybe(rand)) o.ends = 'caps';
+    if (maybe(rand)) o.bands = pick(rand, [2, 4, 6, 8, 10, 12]);
     if (maybe(rand)) a.flags = ['debug', 'perf', 'no-squares'].filter(() => maybe(rand)).sort();
     return a;
   }

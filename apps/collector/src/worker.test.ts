@@ -496,3 +496,150 @@ describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollb
     expect(afterBody.ops).toHaveLength(0);
   });
 });
+
+describe('Remote Headless MCP Server (/mcp Streamable HTTP inside workerd + D1)', () => {
+  it('runs initialize, tools/list, place_cairn, observe_surroundings, sample_local_grid, and render_topo_card inside real workerd', async () => {
+    const disc = await w.fetch('/mcp');
+    expect(disc.status).toBe(200);
+    const discBody = (await disc.json()) as { endpoint: string; tools: string[] };
+    expect(discBody.endpoint).toBe('/mcp');
+    expect(discBody.tools).toContain('observe_surroundings');
+    expect(discBody.tools).toContain('render_topo_card');
+
+    const agentHeaders = {
+      'Content-Type': 'application/json',
+      'X-Arcward-Agent-Id': 'agent:workerd:e2e-1',
+    };
+
+    const place = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'place_cairn',
+          arguments: {
+            ringKey: 'amber-hollow',
+            pos: { ts0: 0, s: 14, u: 2, h: 100 },
+            cairnKind: 'trail',
+            phrase: {
+              direction: 'spinward',
+              subject: 'overlook',
+              distance: '200m',
+              glyph: 'arch',
+            },
+            entityId: 'workerd-cairn-1',
+            clientOpId: 'workerd-op-1',
+            simTimeS: 42,
+          },
+        },
+      }),
+    });
+    expect(place.status).toBe(200);
+    const placeBody = (await place.json()) as {
+      result: { structuredContent: { ok: boolean; authorKind: string } };
+    };
+    expect(placeBody.result.structuredContent.ok).toBe(true);
+    expect(placeBody.result.structuredContent.authorKind).toBe('agent');
+
+    const obs = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'observe_surroundings',
+          arguments: {
+            ringKey: 'amber-hollow',
+            pos: { ts0: 0, s: 10, u: 0, h: 100 },
+            radiusM: 2_000,
+          },
+        },
+      }),
+    });
+    expect(obs.status).toBe(200);
+    const obsBody = (await obs.json()) as {
+      result: { structuredContent: { surroundings: { radar: { id: string }[] } } };
+    };
+    expect(obsBody.result.structuredContent.surroundings.radar.map((r) => r.id)).toContain(
+      'cairn:workerd-cairn-1',
+    );
+
+    const card = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'render_topo_card',
+          arguments: { ringKey: 'amber-hollow', view: 'topdown', radiusM: 160 },
+        },
+      }),
+    });
+    expect(card.status).toBe(200);
+    const cardBody = (await card.json()) as {
+      result: { structuredContent: { mimeType: string; svg: string } };
+    };
+    expect(cardBody.result.structuredContent.mimeType).toBe('image/svg+xml');
+    expect(cardBody.result.structuredContent.svg).toContain('<svg ');
+
+    // MCP v2: O'Neill habitat inspection + plan_route + get_shared_world_activity inside real workerd!
+    const route = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'plan_route',
+          arguments: {
+            ringKey: 'island-three-banded',
+            pos: { ts0: 45, s: 0, u: 0, h: 10 },
+            target: { kind: 'bearing', bearingDeg: 0, distM: 2_000 },
+            steps: 6,
+          },
+        },
+      }),
+    });
+    expect(route.status).toBe(200);
+    const routeBody = (await route.json()) as {
+      result: {
+        structuredContent: {
+          habitat: { isCylinder: boolean; bands: number };
+          route: { warnings: { code: string }[] };
+        };
+      };
+    };
+    expect(routeBody.result.structuredContent.habitat.isCylinder).toBe(true);
+    expect(routeBody.result.structuredContent.habitat.bands).toBe(6);
+    expect(
+      routeBody.result.structuredContent.route.warnings.some((x) => x.code === 'window_strip'),
+    ).toBe(true);
+
+    const activity = await w.fetch('/mcp', {
+      method: 'POST',
+      headers: agentHeaders,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'get_shared_world_activity',
+          arguments: { ringKey: 'amber-hollow' },
+        },
+      }),
+    });
+    expect(activity.status).toBe(200);
+    const activityBody = (await activity.json()) as {
+      result: { structuredContent: { counts: { total: number } } };
+    };
+    expect(activityBody.result.structuredContent.counts.total).toBeGreaterThanOrEqual(1);
+  });
+});

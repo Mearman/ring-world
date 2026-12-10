@@ -4,20 +4,23 @@
 // groundcover and strictly before sky/scene-copy/reflections/water/atmosphere/clouds/resolve/post
 // so markings appear in water reflections, refraction, aerial perspective, TAA, and HDR bloom.
 import {
+  absS,
   deltaPosS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
 import decalBodyWgsl from './decal.wgsl?raw';
@@ -38,22 +41,88 @@ import {
 /** Feature flag gating this pass (`?flags=world-markings`). */
 export const flag = WORLD_MARKINGS_FLAG;
 
-/** Full composed WGSL source for static lint and pipeline compilation. */
-export const WORLD_MARKINGS_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  OCTAHEDRAL_WGSL,
-  SKY_LIGHT_WGSL,
-  shadowAtWgsl(1),
-  ambientSampleWgsl(AMBIENT_BIND_GROUP),
-  decalBodyWgsl,
-);
+const WM_F32_TYPES_WGSL = /* wgsl */ `
+alias wmf16 = f32;
+alias wmvec3 = vec3<f32>;
+`;
+
+const WM_F16_TYPES_WGSL = /* wgsl */ `
+enable f16;
+alias wmf16 = f16;
+alias wmvec3 = vec3<f16>;
+`;
+
+/** Builds the composed world-markings WGSL source (`useF16 = true` enables half-precision lighting). */
+export function buildWorldMarkingsShaderWgsl(useF16: boolean): string {
+  return composeWgsl(
+    useF16 ? WM_F16_TYPES_WGSL : WM_F32_TYPES_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    OCTAHEDRAL_WGSL,
+    SKY_LIGHT_WGSL,
+    shadowAtWgsl(1),
+    ambientSampleWgsl(AMBIENT_BIND_GROUP),
+    decalBodyWgsl,
+  );
+}
+
+/** Full composed pure-f32 WGSL source for static lint and fallback pipeline compilation. */
+export const WORLD_MARKINGS_SHADER_WGSL = buildWorldMarkingsShaderWgsl(false);
+
+/** Full composed shader-f16 WGSL source for adapters supporting `shader-f16`. */
+export const WORLD_MARKINGS_SHADER_F16_WGSL = buildWorldMarkingsShaderWgsl(true);
 
 const DECAL_STORAGE_BYTES = MAX_VISIBLE_DECALS * DECAL_INSTANCE_BYTES;
 const PASS_PARAMS_BYTES = 16;
 const CUBE_VERTEX_COUNT = 36;
 const MIN_RADIUS_M = 0.05;
 const MAX_RADIUS_M = 4.0;
+const SPEC_SLOT_COUNT = 16;
+const DEFAULT_SPEC_KEY = 15;
+// Any OBB inside radiusM <= 4.0 has half-diagonal <= sqrt(16 + 16 + 9) = 6.403 m < 7.0 m.
+const FADE_GUARD_DIST_M = Math.max(0, MARKING_FADE_START_M - 7);
+const FADE_GUARD_DIST_SQ = FADE_GUARD_DIST_M * FADE_GUARD_DIST_M;
+
+const COLOR_TARGETS: (GPUColorTargetState | null)[] = [
+  {
+    format: SCENE_COLOR_FORMAT,
+    blend: {
+      color: {
+        srcFactor: 'src-alpha',
+        dstFactor: 'one-minus-src-alpha',
+        operation: 'add',
+      },
+      alpha: {
+        srcFactor: 'zero',
+        dstFactor: 'one',
+        operation: 'add',
+      },
+    },
+  },
+];
+
+const PRIMITIVE_STATE: GPUPrimitiveState = {
+  topology: 'triangle-list',
+  frontFace: 'ccw',
+  cullMode: 'front',
+};
+
+const DEPTH_STENCIL_STATE: GPUDepthStencilState = {
+  format: SCENE_DEPTH_FORMAT,
+  depthWriteEnabled: false,
+  depthCompare: 'less-equal',
+};
+
+const VS_CONSTANTS: readonly Record<string, number>[] = [{ WM_HAS_NR: 0 }, { WM_HAS_NR: 1 }];
+const FS_CONSTANTS: readonly Record<string, number>[] = Array.from(
+  { length: SPEC_SLOT_COUNT },
+  (_, key) => ({
+    WM_HAS_NR: key & 1,
+    WM_HAS_EMISSIVE: (key >> 1) & 1,
+    WM_HAS_DIST_FADE: (key >> 2) & 1,
+    WM_HAS_AMBIENT: (key >> 3) & 1,
+  }),
+);
 
 function isFiniteVec3(v: readonly [number, number, number]): boolean {
   return Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
@@ -64,10 +133,39 @@ function clamp01(x: number): number {
   return Math.min(x, 1);
 }
 
+const ONEILL_WINDOW_EDGE_PAD_M = 2;
+
+/**
+ * Returns true when a world marking falls inside (or overlaps the edge pad of) an O'Neill
+ * Option B glass window strip, normalizing both even (`bands: 6`) and odd (`bands: 3`) band
+ * counts via `windowBandPairCount(ring)`. Always returns false on open rings and Option A cylinders.
+ */
+export function isWorldMarkingInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Readonly<RingPos>,
+  radiusM = 0,
+): boolean {
+  if (!ring || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) return false;
+  const pairs = windowBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const sM = absS(pos);
+  if (!Number.isFinite(sM)) return false;
+  const circ = ring.circumferenceM;
+  const sCenter = floorMod(sM / circ, 1);
+  const safeRadius = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
+  const margin = Math.min(0.25 / pairs, (safeRadius + ONEILL_WINDOW_EDGE_PAD_M) / circ);
+  return (
+    isOneillWindowStrip(ring, sCenter) ||
+    isOneillWindowStrip(ring, floorMod(sCenter - margin, 1)) ||
+    isOneillWindowStrip(ring, floorMod(sCenter + margin, 1))
+  );
+}
+
 /**
  * Selects up to `MAX_VISIBLE_DECALS` markings nearest the camera within `maxDistM`, wrapping
- * along the ring circumference in float64 via `deltaPosS`, and packs camera-relative OBB data
- * into `outFloats` with zero heap allocations.
+ * along the ring circumference in float64 via `deltaPosS`, excluding O'Neill Option B glass
+ * window strips when `ring` is supplied, and packs camera-relative OBB data into `outFloats`
+ * with zero heap allocations.
  */
 export function packVisibleMarkingsInto(
   items: readonly WorldMarkingRenderItem[],
@@ -78,6 +176,7 @@ export function packVisibleMarkingsInto(
   selDistSq: Float64Array,
   maxDistM = MARKING_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_DECALS,
+  ring?: RingSpec | null,
 ): number {
   if (
     items.length === 0 ||
@@ -100,6 +199,7 @@ export function packVisibleMarkingsInto(
 
   const cap = Math.min(maxVisible, selIdx.length, selDistSq.length);
   const maxDistSq = maxDistM * maxDistM;
+  const checkOneillWindows = ring !== null && ring !== undefined && windowBandPairCount(ring) > 0;
   let count = 0;
 
   for (let i = 0; i < items.length; i++) {
@@ -116,6 +216,9 @@ export function packVisibleMarkingsInto(
       !isFiniteVec3(item.normal) ||
       !isFiniteVec3(item.tangent)
     ) {
+      continue;
+    }
+    if (checkOneillWindows && isWorldMarkingInOneillWindow(ring, pos, item.radiusM)) {
       continue;
     }
 
@@ -243,9 +346,19 @@ export class WorldMarkingsPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
+  #module: GPUShaderModule | null = null;
+  #pipelineLayout: GPUPipelineLayout | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  readonly #specPipelines: (GPURenderPipeline | null)[] = new Array<GPURenderPipeline | null>(
+    SPEC_SLOT_COUNT,
+  ).fill(null);
+  #specPendingMask = 0;
+  #specFailedMask = 0;
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  readonly #pendingSpecWaiters: Array<() => void> = [];
   #layout: GPUBindGroupLayout | null = null;
   #decalBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -295,6 +408,42 @@ export class WorldMarkingsPass implements RenderPass {
   lastVisibleCount = 0;
   lastDrawCalls = 0;
   lastBindGroupRebuilds = 0;
+  lastSpecKey = DEFAULT_SPEC_KEY;
+
+  /** True when the active device enabled `shader-f16` for half-precision lighting math. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of in-flight asynchronous specialized pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /**
+   * Resolves once all currently queued specialized `createRenderPipelineAsync` compilations have
+   * settled (or immediately when destroyed / re-initialized). Useful for deterministic test/bench
+   * priming without racing async pipeline swaps.
+   */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecPromises.size > 0 && !this.#destroyed) {
+      const generation = this.#initToken;
+      let wake: (() => void) | null = null;
+      const wakePromise = new Promise<void>((resolve) => {
+        wake = resolve;
+        this.#pendingSpecWaiters.push(resolve);
+      });
+      try {
+        await Promise.race([Promise.allSettled(this.#pendingSpecPromises), wakePromise]);
+      } finally {
+        if (wake) {
+          const idx = this.#pendingSpecWaiters.indexOf(wake);
+          if (idx !== -1) this.#pendingSpecWaiters.splice(idx, 1);
+        }
+      }
+      if (this.#initToken !== generation || this.#destroyed) return;
+    }
+  }
 
   /** Replaces the active marking set for the current ring (replayed across device recovery). */
   setMarkings(items: readonly WorldMarkingRenderItem[]): void {
@@ -322,9 +471,10 @@ export class WorldMarkingsPass implements RenderPass {
     try {
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
+      const useF16 = Boolean(device.features?.has('shader-f16'));
       const module = device.createShaderModule({
         label: 'world-markings',
-        code: WORLD_MARKINGS_SHADER_WGSL,
+        code: useF16 ? WORLD_MARKINGS_SHADER_F16_WGSL : WORLD_MARKINGS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -342,12 +492,15 @@ export class WorldMarkingsPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            // VERTEX | FRAGMENT visibility allows the #5060 TBDR vertex fence to order vs
+            // cleanly behind upstream opaque/prepass writes to depthTex.
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'depth' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.FRAGMENT,
+            // VERTEX | FRAGMENT visibility orders vs behind normalRoughTex when WM_HAS_NR = true.
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
@@ -371,42 +524,7 @@ export class WorldMarkingsPass implements RenderPass {
       const pipelineLayout = device.createPipelineLayout({
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'world-markings',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                  operation: 'add',
-                },
-              },
-            },
-          ],
-        },
-        primitive: {
-          topology: 'triangle-list',
-          frontFace: 'ccw',
-          cullMode: 'front',
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'less-equal',
-        },
-      };
+      const desc = this.#buildPipelineDescriptor(module, pipelineLayout, DEFAULT_SPEC_KEY);
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
@@ -495,8 +613,12 @@ export class WorldMarkingsPass implements RenderPass {
       }
 
       this.#device = device;
+      this.#usingF16 = useF16;
       this.#layout = layout;
+      this.#module = module;
+      this.#pipelineLayout = pipelineLayout;
       this.#pipeline = pipeline;
+      this.#specPipelines[DEFAULT_SPEC_KEY] = pipeline;
       this.#decalBuffer = decalBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#atlasTex = atlasTex;
@@ -542,6 +664,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.lastVisibleCount = 0;
     this.lastDrawCalls = 0;
 
+    const ring = this.#ring ?? ctx.ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -554,7 +677,11 @@ export class WorldMarkingsPass implements RenderPass {
       !this.#fallbackNrView ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring ||
+      !ring ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
+      !ctx.colorView ||
+      !ctx.depthView ||
       this.#items.length === 0
     ) {
       return;
@@ -577,12 +704,13 @@ export class WorldMarkingsPass implements RenderPass {
     const visible = packVisibleMarkingsInto(
       this.#items,
       this.#camPos,
-      this.#ring.circumferenceM,
+      ring.circumferenceM,
       this.#instanceData,
       this.#selIdx,
       this.#selDistSq,
       MARKING_DRAW_DISTANCE_M,
       MAX_VISIBLE_DECALS,
+      ring,
     );
 
     if (visible === 0) return;
@@ -592,6 +720,34 @@ export class WorldMarkingsPass implements RenderPass {
       hifiCtx.prepassRan !== false ? (hifiCtx.targets?.views.normalRoughness ?? null) : null;
     const activeNrView = nrView ?? this.#fallbackNrView;
     const hasNr = nrView !== null ? 1 : 0;
+
+    let hasEmissive = false;
+    let hasDistFade = false;
+    for (let k = 0; k < visible; k++) {
+      const base = k * DECAL_INSTANCE_FLOATS;
+      const cx = this.#instanceData[base] ?? 0;
+      const cy = this.#instanceData[base + 1] ?? 0;
+      const cz = this.#instanceData[base + 2] ?? 0;
+      if (cx * cx + cy * cy + cz * cz >= FADE_GUARD_DIST_SQ) {
+        hasDistFade = true;
+      }
+      if (
+        (this.#instanceData[base + 20] ?? 0) > 0 ||
+        (this.#instanceData[base + 21] ?? 0) > 0 ||
+        (this.#instanceData[base + 22] ?? 0) > 0
+      ) {
+        hasEmissive = true;
+      }
+      if (hasDistFade && hasEmissive) break;
+    }
+    const hasAmbient = this.#ambient.gtaoStrength > 0 ? 8 : 0;
+    const specKey = hasNr | (hasEmissive ? 2 : 0) | (hasDistFade ? 4 : 0) | hasAmbient;
+    this.lastSpecKey = specKey;
+    let activePipeline = this.#specPipelines[specKey];
+    if (!activePipeline) {
+      this.#warmSpecPipeline(specKey);
+      activePipeline = this.#specPipelines[specKey] ?? this.#pipeline;
+    }
 
     if (
       !this.#bindGroup ||
@@ -647,7 +803,14 @@ export class WorldMarkingsPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      pass.setPipeline(this.#pipeline);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
       pass.setBindGroup(2, this.#ambient.bindGroup);
@@ -665,9 +828,79 @@ export class WorldMarkingsPass implements RenderPass {
     this.lastDrawCalls = 1;
   }
 
+  #buildPipelineDescriptor(
+    module: GPUShaderModule,
+    pipelineLayout: GPUPipelineLayout,
+    key: number,
+  ): GPURenderPipelineDescriptor {
+    return {
+      label: key === DEFAULT_SPEC_KEY ? 'world-markings' : `world-markings.spec.${key}`,
+      layout: pipelineLayout,
+      vertex: {
+        module,
+        entryPoint: 'vs',
+        constants: VS_CONSTANTS[key & 1],
+      },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: FS_CONSTANTS[key],
+        targets: COLOR_TARGETS,
+      },
+      primitive: PRIMITIVE_STATE,
+      depthStencil: DEPTH_STENCIL_STATE,
+    };
+  }
+
+  #warmSpecPipeline(key: number): void {
+    const bit = 1 << key;
+    if (
+      this.#destroyed ||
+      !this.#device ||
+      !this.#module ||
+      !this.#pipelineLayout ||
+      this.#specPipelines[key] ||
+      (this.#specPendingMask & bit) !== 0 ||
+      (this.#specFailedMask & bit) !== 0
+    ) {
+      return;
+    }
+    const device = this.#device;
+    const token = this.#initToken;
+    const desc = this.#buildPipelineDescriptor(this.#module, this.#pipelineLayout, key);
+    if (typeof device.createRenderPipelineAsync === 'function') {
+      this.#specPendingMask |= bit;
+      const compilePromise: Promise<void> = device.createRenderPipelineAsync(desc).then(
+        (compiled) => {
+          this.#pendingSpecPromises.delete(compilePromise);
+          this.#specPendingMask &= ~bit;
+          if (this.#initToken !== token || this.#destroyed || this.#device !== device) {
+            return;
+          }
+          this.#specPipelines[key] = compiled;
+        },
+        () => {
+          this.#pendingSpecPromises.delete(compilePromise);
+          this.#specPendingMask &= ~bit;
+          if (this.#initToken === token && !this.#destroyed) {
+            this.#specFailedMask |= bit;
+          }
+        },
+      );
+      this.#pendingSpecPromises.add(compilePromise);
+      return;
+    }
+    try {
+      this.#specPipelines[key] = device.createRenderPipeline(desc);
+    } catch {
+      this.#specFailedMask |= bit;
+    }
+  }
+
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     try {
       this.#decalBuffer?.destroy();
     } catch {}
@@ -699,10 +932,20 @@ export class WorldMarkingsPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#boundNrView = null;
+    this.#module = null;
+    this.#pipelineLayout = null;
     this.#pipeline = null;
+    this.#specPipelines.fill(null);
+    this.#specPendingMask = 0;
+    this.#specFailedMask = 0;
+    this.#pendingSpecPromises.clear();
+    while (this.#pendingSpecWaiters.length > 0) {
+      this.#pendingSpecWaiters.pop()?.();
+    }
     this.#layout = null;
     this.#device = null;
     this.#lastHasNr = -1;
+    this.lastSpecKey = DEFAULT_SPEC_KEY;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }

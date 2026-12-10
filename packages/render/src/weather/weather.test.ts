@@ -10,12 +10,16 @@ import {
   evaluateWeatherVisualInto,
   LIGHTNING_MAX_INTENSITY,
   packWeatherUniforms,
+  WEATHER_VACUUM_DENSITY_CUTOFF,
 } from './model.ts';
 import createWeatherPass, {
+  buildWeatherShaderWgsl,
   flag,
+  WEATHER_HDR_CAP,
   WEATHER_PASS_ORDER,
+  WEATHER_SHADER_F16_WGSL,
   WEATHER_SHADER_WGSL,
-  type WeatherPass,
+  WeatherPass,
 } from './pass.ts';
 import { WEATHER_PRECIP_FLAG, WEATHER_UNIFORM_FLOATS, type WeatherRenderSample } from './types.ts';
 
@@ -538,10 +542,356 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       expect(WEATHER_SHADER_WGSL).not.toContain('smoothstep(0.16, 0.02');
       expect(WEATHER_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
       expect(WEATHER_SHADER_WGSL).toContain('u32(max(wu.metrics.x + 0.5, 0.0))');
-      expect(WEATHER_SHADER_WGSL).toContain('select(0.0, pow(max(omz, 1e-6), 2.2), omz > 1e-6)');
-      expect(WEATHER_SHADER_WGSL).not.toContain('pow(clamp(');
+      expect(WEATHER_SHADER_WGSL).toContain('omz * omz * (0.82 + 0.18 * omz)');
+      expect(WEATHER_SHADER_WGSL).toContain('fn clampWeatherHdr(');
+      expect(WEATHER_SHADER_WGSL.replace(/\/\/[^\n]*/g, '')).not.toMatch(/\bpow\s*\(/);
+      expect(WEATHER_SHADER_F16_WGSL).toBe(buildWeatherShaderWgsl(true));
+      expect(WEATHER_SHADER_F16_WGSL).toContain('enable f16;');
+      expect(WEATHER_HDR_CAP).toBe(1.6);
 
       pass.destroy();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('packs world-coupled 3D wind/pitch/azimuth uniforms, draws approaching storm fronts, and keeps coupled=0 clean', () => {
+    const spec = makeSpec();
+    const state = createWeatherVisualState();
+    const az = Math.PI / 3;
+    evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      15,
+      1_000,
+      Math.PI / 6,
+      makeSample({
+        precipKind: 'none',
+        precipRate: 0,
+        stormCellDistM: 3_000,
+        stormAzRad: az,
+        coupledStrength: 1,
+      }),
+      null,
+      state,
+      0.35,
+      0,
+    );
+    expect(state.coupledStrength).toBe(1);
+    expect(state.stormIntensity).toBeGreaterThan(0.8);
+    expect(state.stormAzRad).toBeCloseTo(az, 6);
+    expect(state.camFwdS).toBeCloseTo(Math.cos(Math.PI / 6), 6);
+    expect(state.camFwdU).toBeCloseTo(Math.sin(Math.PI / 6), 6);
+    expect(state.camPitchRad).toBeCloseTo(0.35, 6);
+
+    const buf = new Float32Array(WEATHER_UNIFORM_FLOATS);
+    packWeatherUniforms(buf, state, 15, 1_000, 0.4, spec.star.colorRGB);
+    expect(buf[17]).toBeCloseTo(Math.cos(az), 5);
+    expect(buf[18]).toBeCloseTo(Math.sin(az), 5);
+    expect(buf[20]).toBe(1);
+    expect(buf[21]).toBeCloseTo(Math.cos(Math.PI / 6), 5);
+    expect(buf[22]).toBeCloseTo(Math.sin(Math.PI / 6), 5);
+    expect(buf[23]).toBeCloseTo(0.35, 5);
+
+    // Non-finite coupled/azimuth/pitch inputs sanitize cleanly.
+    evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      15,
+      1_000,
+      0,
+      makeSample({
+        stormAzRad: Number.NaN,
+        coupledStrength: Number.POSITIVE_INFINITY,
+      }),
+      null,
+      state,
+      Number.NaN,
+      0,
+    );
+    expect(state.coupledStrength).toBe(0);
+    expect(state.stormAzRad).toBeNull();
+    expect(state.camPitchRad).toBe(0);
+
+    const pass = createWeatherPass() as WeatherPass;
+    expect(pass.coupledStorms).toBe(false);
+    pass.setCoupledStorms(true);
+    expect(pass.coupledStorms).toBe(true);
+    pass.setCoupledStorms(false);
+    expect(pass.coupledStorms).toBe(false);
+  });
+
+  it('specializes render pipelines asynchronously by precip kind/wet/flash while preserving fallback and destroy safety', async () => {
+    expect(WEATHER_SHADER_WGSL).toContain('override W_USE_SPEC: bool = false;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_KIND: u32 = 0u;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_HAS_WET: bool = false;');
+    expect(WEATHER_SHADER_WGSL).toContain('override W_HAS_FLASH: bool = false;');
+
+    const rainSrc = WEATHER_SHADER_WGSL.slice(
+      WEATHER_SHADER_WGSL.indexOf('fn rainLayer('),
+      WEATHER_SHADER_WGSL.indexOf('fn snowLayer('),
+    );
+    expect(rainSrc.indexOf('if (r0 > 0.42)')).toBeLessThan(rainSrc.indexOf('0x9e3779b9u'));
+    expect(rainSrc.indexOf('if (dx >= 0.065)')).toBeLessThan(rainSrc.indexOf('sin('));
+
+    const snowSrc = WEATHER_SHADER_WGSL.slice(
+      WEATHER_SHADER_WGSL.indexOf('fn snowLayer('),
+      WEATHER_SHADER_WGSL.indexOf('fn dustLayer('),
+    );
+    expect(snowSrc.indexOf('if (r0 > 0.34)')).toBeLessThan(snowSrc.indexOf('0x85ebca6bu'));
+    expect(snowSrc.indexOf('if (dist2 >= 0.0256)')).toBeLessThan(snowSrc.indexOf('sqrt(dist2)'));
+
+    const fsSrc = WEATHER_SHADER_WGSL.slice(WEATHER_SHADER_WGSL.indexOf('fn fs('));
+    expect(fsSrc.indexOf('(1.0 - uv.y) >= 0.92')).toBeLessThan(
+      fsSrc.indexOf('textureLoad(depthTex'),
+    );
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, COPY_DST: 8 };
+
+    try {
+      const pendingSpecs: Array<{
+        desc: GPURenderPipelineDescriptor;
+        resolve: (p: GPURenderPipeline) => void;
+        reject: (e: Error) => void;
+      }> = [];
+      const dispatched: unknown[] = [];
+
+      const asyncDevice = {
+        createShaderModule: () => ({}) as GPUShaderModule,
+        createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+        createPipelineLayout: () => ({}) as GPUPipelineLayout,
+        createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+        createBindGroup: () => ({}) as GPUBindGroup,
+        queue: { writeBuffer: () => {} },
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+          if (!desc.fragment?.constants) {
+            return Promise.resolve({
+              base: desc.label,
+            } as unknown as GPURenderPipeline);
+          }
+          return new Promise<GPURenderPipeline>((resolve, reject) => {
+            pendingSpecs.push({ desc, resolve, reject });
+          });
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWeatherPass() as WeatherPass;
+      const ring = debugRing();
+      await pass.init(asyncDevice, ring);
+      expect(pendingSpecs).toHaveLength(0);
+
+      const encodeStandalone = () => {
+        pass.encode({
+          device: asyncDevice,
+          encoder: {
+            beginRenderPass: () => ({
+              setPipeline: (p: unknown) => dispatched.push(p),
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {},
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          view: new FakeView() as unknown as FrameContext['view'],
+          origin: { absS: 0, u: 0, h: 10 },
+          ring,
+          timeS: 1,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+        });
+      };
+
+      // Rain-only compiles specialized pipeline asynchronously; second encode deduplicates.
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.8,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      encodeStandalone();
+      encodeStandalone();
+      expect(pendingSpecs).toHaveLength(1);
+      expect(pendingSpecs[0]?.desc.fragment?.constants).toEqual({
+        W_USE_SPEC: 1,
+        W_KIND: 1,
+        W_HAS_WET: 0,
+        W_HAS_FLASH: 0,
+      });
+      expect(pendingSpecs[0]?.desc.depthStencil).toBeUndefined();
+
+      const rainPipe = { kind: 'rain-spec' } as unknown as GPURenderPipeline;
+      pendingSpecs[0]?.resolve(rainPipe);
+      await Promise.resolve();
+      encodeStandalone();
+      expect(dispatched.at(-1)).toBe(rainPipe);
+
+      // Coalesced ro-depth flash-only (precipRate=0) folds W_KIND to 0 and attaches READ_ONLY_DEPTH_STENCIL.
+      pass.setDebugOverride({
+        precipKind: 'snow',
+        precipRate: 0,
+        wetSurface: 0,
+        lightningFlash: 0.12,
+      });
+      pass.encode({
+        device: asyncDevice,
+        encoder: {} as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 2,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: {
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+          encoder: {
+            setPipeline: (p: unknown) => dispatched.push(p),
+            setBindGroup: () => {},
+            draw: () => {},
+          } as unknown as GPURenderPassEncoder,
+        },
+      } as unknown as FrameContext);
+      expect(pendingSpecs).toHaveLength(2);
+      expect(pendingSpecs[1]?.desc.fragment?.constants).toEqual({
+        W_USE_SPEC: 1,
+        W_KIND: 0,
+        W_HAS_WET: 0,
+        W_HAS_FLASH: 1,
+      });
+      expect(pendingSpecs[1]?.desc.depthStencil?.depthWriteEnabled).toBe(false);
+
+      // Rejection keeps fallback without throwing unhandledRejection.
+      pendingSpecs[1]?.reject(new Error('transient compile failure'));
+      await Promise.resolve();
+
+      // Destroy cancels any stale in-flight specialization.
+      pass.setDebugOverride({
+        precipKind: 'dust',
+        precipRate: 0.6,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      encodeStandalone();
+      expect(pendingSpecs).toHaveLength(3);
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      const waitDestroy = pass.waitForPendingPipelines();
+      pass.destroy();
+      await waitDestroy;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      pendingSpecs[2]?.resolve({ kind: 'stale-dust' } as unknown as GPURenderPipeline);
+      await Promise.resolve();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('enforces strict density <= 0.05 vacuum honesty, shader-f16 selection, reducedMotion uniform freeze & standalone viewport', async () => {
+    expect(WEATHER_VACUUM_DENSITY_CUTOFF).toBe(0.05);
+    const spec = makeSpec();
+    const thinVac = { ...spec, atmosphere: { ...spec.atmosphere, density: 0.05 } };
+    const state = evaluateWeatherVisualInto(
+      thinVac,
+      12_000,
+      0,
+      10,
+      1_000,
+      0,
+      makeSample({ precipKind: 'rain', precipRate: 0.95, airDensity: 0.9 }),
+      null,
+      createWeatherVisualState(),
+    );
+    expect(state.precipKindCode).toBe(0);
+    expect(state.precipRate).toBe(0);
+    expect(state.wetSurface).toBe(0);
+    expect(state.lightningFlash).toBe(0);
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
+    try {
+      const uniformWrites: Float32Array[] = [];
+      let lastViewport: number[] | null = null;
+      const fakeDevice = {
+        features: new Set(['shader-f16']),
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: () => Promise.resolve({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: (_b: unknown, _o: number, data: Float32Array) => {
+            uniformWrites.push(new Float32Array(data));
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new WeatherPass({ reducedMotion: true });
+      await pass.init(fakeDevice, spec);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.reducedMotion).toBe(true);
+      pass.setDebugOverride({ precipKind: 'rain', precipRate: 0.8, wetSurface: 0.5 });
+
+      const rp = {
+        setViewport: (x: number, y: number, w: number, h: number) => {
+          lastViewport = [x, y, w, h];
+        },
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      };
+      const baseCtx = {
+        device: fakeDevice,
+        encoder: { beginRenderPass: () => rp },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring: spec,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 960, internalHeight: 540 },
+      } as unknown as FrameContext;
+
+      pass.encode(baseCtx);
+      pass.encode({ ...baseCtx, timeS: 610 } as unknown as FrameContext);
+      expect(lastViewport).toEqual([0, 0, 960, 540]);
+      expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
+      // Wrapped time slot [7] is frozen at exactly 0 under reducedMotion across +600 s.
+      expect(uniformWrites[0]?.[7]).toBe(0);
+      expect(uniformWrites[1]?.[7]).toBe(0);
+      expect([...(uniformWrites[0] ?? [])]).toEqual([...(uniformWrites[1] ?? [])]);
+
+      await pass.waitForPendingPipelines();
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;

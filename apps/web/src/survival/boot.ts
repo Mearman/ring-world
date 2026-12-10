@@ -8,6 +8,7 @@ import { ringKey } from '@arcward/ringspec';
 import {
   computeAlertLevel,
   consumePackItem,
+  countPackItem,
   craftPackRecipe,
   createInventoryPack,
   createSurvivalState,
@@ -23,6 +24,7 @@ import {
   type InventoryPack,
   type InventoryRecipeStatus,
   importInventorySnapshot,
+  removePackItem,
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
   SURVIVAL_READY_EVENT,
@@ -40,6 +42,39 @@ import {
   createSurvivalAudioBridge,
   type SurvivalAudioBridge,
 } from './audio.ts';
+import { mountSurvivalFieldHud, type SurvivalFieldHudController } from './field-hud.ts';
+import {
+  computeInsulatedCloakBonusC,
+  computeRelaySectorId,
+  computeShelterDistanceM,
+  createSurvivalProgressState,
+  deployShelterBeacon,
+  evaluateSurvivalMilestones,
+  formatSurvivalHabitatLabel,
+  isSurvivalOnOptionBWindow,
+  loadSurvivalProgressState,
+  parseSurvivalBuildingEnclosure,
+  parseSurvivalCraftEnvelope,
+  parseSurvivalEcologyEvent,
+  performFieldHarvest,
+  repairTransitRelay,
+  resolveSafeAbsS,
+  resolveSurvivalBiomeProfile,
+  SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+  SURVIVAL_CRAFT_ENVELOPE_EVENT,
+  SURVIVAL_ECOLOGY_EVENT,
+  SURVIVAL_FIELD_ACTION_EVENT,
+  SURVIVAL_PROGRESSION_EVENT,
+  type SurvivalBuildingEnclosureState,
+  type SurvivalCraftEnvelopeState,
+  type SurvivalEcologySeasonState,
+  type SurvivalFieldActionDetail,
+  type SurvivalFieldActionKind,
+  type SurvivalFieldOutcome,
+  type SurvivalProgressionSnapshot,
+  type SurvivalProgressState,
+  saveSurvivalProgressState,
+} from './progression.ts';
 
 /** Default HUD & survival poll cadence (2 Hz — calm pacing, < 0.1 ms/poll). */
 export const SURVIVAL_POLL_MS = 500;
@@ -52,12 +87,14 @@ const STORAGE_PREFIX = 'arcward.survival.v1.';
 export interface SurvivalBridgeSnapshot {
   readonly survival: SurvivalHudDetail;
   readonly inventory: InventoryHudDetail;
+  readonly progression: SurvivalProgressionSnapshot;
 }
 
 export interface SurvivalBridgeController {
   readonly visible: boolean;
   setVisible(visible: boolean): void;
   toggleVisible(): void;
+  performFieldAction(action: SurvivalFieldActionKind, label?: string): SurvivalFieldOutcome;
   sampleNow(): SurvivalBridgeSnapshot;
   getSnapshot(): SurvivalBridgeSnapshot;
   stop(): void;
@@ -75,6 +112,12 @@ export interface AttachSurvivalBridgeOptions {
   readonly audio?: SurvivalAudioBridge | null;
   /** Options forwarded to `createSurvivalAudioBridge` when `audio` is omitted. */
   readonly audioOptions?: CreateSurvivalAudioBridgeOptions;
+  /** Set false to disable mounting the M5 Field Craft & Progression HUD drawer. */
+  readonly mountFieldHud?: boolean;
+  /** Optional injected storage for deterministic progression persistence tests. */
+  readonly storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  /** Optional deterministic clock in milliseconds. */
+  readonly now?: () => number;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -117,14 +160,15 @@ function safeAbsS(pos: RingPos, circumferenceM: number): number {
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
-/** Guards `KeyB` against editable controls, modifiers, open modals, and Clean View. */
+/** Guards `KeyB` against editable controls, modifiers, IME, open modals, and Clean View. */
 export function shouldIgnoreSurvivalHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || typeof e !== 'object') return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
+  if (doc?.body?.classList?.contains?.('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (
@@ -265,6 +309,7 @@ export function attachSurvivalBridge(
   const recipeStatuses: InventoryRecipeStatus[] = [];
   const survival: SurvivalState = createSurvivalState(true);
   let pack: InventoryPack = createInventoryPack();
+  let progress: SurvivalProgressState = createSurvivalProgressState();
 
   let curSpec = app.spec;
   let curKey = safeRingKey(curSpec);
@@ -272,11 +317,27 @@ export function attachSurvivalBridge(
   let prevPos: RingPos | null = null;
   let craftPressurized = false;
   let lastClockS: number | null = null;
+  let liveWeatherPrecipCooling = 0;
+  let liveWeatherWindMps = 0;
+  let liveBuildingEnclosure: SurvivalBuildingEnclosureState | null = null;
+  let liveEcologySeason: SurvivalEcologySeasonState | null = null;
+  let liveCraftEnvelope: SurvivalCraftEnvelopeState | null = null;
+  const seenLiveEvents = new WeakSet<Event>();
+  let lastNotice = '';
+  const nowFn = opts.now ?? (() => Date.now());
+  const storage = opts.storage === undefined ? globalThis.localStorage : opts.storage;
 
   const audioBridge =
     opts.audio !== undefined
       ? opts.audio
       : createSurvivalAudioBridge({ spec: curSpec, doc, win, ...opts.audioOptions });
+
+  let fieldHud: SurvivalFieldHudController | null = null;
+  if (opts.mountFieldHud !== false && doc && typeof doc.createElement === 'function') {
+    fieldHud = mountSurvivalFieldHud(doc, win, () => {
+      safeCall(() => (app as { exitPointerLock?: () => void }).exitPointerLock?.());
+    });
+  }
 
   const resetForRing = (spec: RingSpec | undefined): void => {
     curSpec = spec;
@@ -288,11 +349,22 @@ export function attachSurvivalBridge(
     survival.hazards.sheltered = true;
     pack = createInventoryPack();
     if (spec) loadPackFromStorage(curKey, pack);
+    progress = spec ? loadSurvivalProgressState(curKey, storage) : createSurvivalProgressState();
     const curView = app.readCurrentView?.();
-    shelterPos =
-      curView && isFinitePos(curView.pos) ? { ...curView.pos } : { ts0: 0, s: 0, u: 0, h: 0 };
+    const latestCamp = progress.camps[progress.camps.length - 1];
+    shelterPos = latestCamp
+      ? { ...latestCamp.pos }
+      : curView && isFinitePos(curView.pos)
+        ? { ...curView.pos }
+        : { ts0: 0, s: 0, u: 0, h: 0 };
     prevPos = curView && isFinitePos(curView.pos) ? { ...curView.pos } : null;
     craftPressurized = false;
+    liveWeatherPrecipCooling = 0;
+    liveWeatherWindMps = 0;
+    liveBuildingEnclosure = null;
+    liveEcologySeason = null;
+    liveCraftEnvelope = null;
+    lastNotice = latestCamp ? `Active camp restored: ${latestCamp.label}.` : '';
     lastClockS = curView && Number.isFinite(curView.timeS) ? curView.timeS : 0;
   };
 
@@ -370,6 +442,81 @@ export function attachSurvivalBridge(
     crouchDrink: false,
   };
 
+  const buildProgressionSnapshot = (): SurvivalProgressionSnapshot => {
+    const view = app.readCurrentView?.();
+    const pos =
+      view && isFinitePos(view.pos) ? view.pos : (prevPos ?? { ts0: 0, s: 0, u: 0, h: 0 });
+    const spec = curSpec;
+    const circ =
+      spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+        ? spec.circumferenceM
+        : 262_144;
+    const sAbs = resolveSafeAbsS(pos, circ);
+    const profile = resolveSurvivalBiomeProfile(spec);
+    const onOptionBWindow = isSurvivalOnOptionBWindow(spec, sAbs);
+    const currentSectorId = spec ? computeRelaySectorId(spec, pos) : 'S0:U0';
+    const currentSectorRepaired = progress.repairedRelays.some(
+      (r) => r.sectorId === currentSectorId,
+    );
+    const milestones = evaluateSurvivalMilestones(pack, progress);
+    let completedMilestones = 0;
+    for (let i = 0; i < milestones.length; i++) {
+      if (milestones[i]?.done) completedMilestones += 1;
+    }
+    const latestCamp = progress.camps[progress.camps.length - 1];
+    return {
+      active,
+      visible,
+      ringKey: curKey,
+      biomeId: profile.id,
+      biomeLabel: profile.label,
+      biomeHeatC: profile.biomeHeatC,
+      climateHint: profile.climateHint,
+      habitatLabel: formatSurvivalHabitatLabel(spec, sAbs),
+      onOptionBWindow,
+      sheltered: survival.sheltered,
+      shelterDistanceM: computeShelterDistanceM(spec, pos, shelterPos),
+      campCount: progress.camps.length,
+      activeCampLabel: latestCamp?.label ?? 'Landing Shelter',
+      repairedRelayCount: progress.repairedRelays.length,
+      currentSectorId,
+      currentSectorRepaired,
+      hasInsulatedCloak: countPackItem(pack, 'insulated-wrap') > 0,
+      torchCount: countPackItem(pack, 'camp-torch'),
+      beaconCount: countPackItem(pack, 'shelter-beacon'),
+      relayKitCount: countPackItem(pack, 'transit-relay-kit'),
+      harvestedCount: pack.harvestedCount,
+      craftedCount: pack.craftedCount,
+      salvagedCount: pack.salvagedCount,
+      milestones,
+      completedMilestones,
+      totalMilestones: milestones.length,
+      recipes: [...recipeStatuses],
+      notice: lastNotice,
+      ...(liveBuildingEnclosure?.sheltered
+        ? {
+            buildingSheltered: true,
+            hearthWarmth: liveBuildingEnclosure.hearthWarmth,
+          }
+        : {}),
+      ...(liveEcologySeason &&
+      (liveEcologySeason.seasonKind !== 'none' ||
+        liveEcologySeason.seasonQuarter !== null ||
+        Math.abs(liveEcologySeason.tempDeltaC) >= 0.5)
+        ? {
+            seasonTempDeltaC: liveEcologySeason.tempDeltaC,
+            seasonLabel: liveEcologySeason.seasonLabel,
+          }
+        : {}),
+      ...(liveCraftEnvelope
+        ? {
+            craftEnvelopeRegime: liveCraftEnvelope.regime,
+            craftEnvelopeShielded: liveCraftEnvelope.shielded,
+          }
+        : {}),
+    };
+  };
+
   const emitHud = (): void => {
     if (!doc) return;
     survival.active = active;
@@ -389,6 +536,9 @@ export function attachSurvivalBridge(
     invHud.craftedCount = pack.craftedCount;
     invHud.salvagedCount = pack.salvagedCount;
 
+    const progSnap = buildProgressionSnapshot();
+    safeCall(() => fieldHud?.update(progSnap));
+
     const dispatchHud = (type: string, detail: unknown): void => {
       safeCall(() => {
         if (typeof CustomEvent === 'function') {
@@ -400,13 +550,16 @@ export function attachSurvivalBridge(
     };
     dispatchHud(SURVIVAL_HUD_EVENT, survHud);
     dispatchHud(INVENTORY_HUD_EVENT, invHud);
+    dispatchHud(SURVIVAL_PROGRESSION_EVENT, progSnap);
   };
 
   const snapshot = (): SurvivalBridgeSnapshot => {
     syncSurvivalHudDetail(survHud, survival, active, visible);
+    syncRecipeStatusList(pack, survival.sheltered, recipeStatuses);
     return {
       survival: { ...survHud, hazards: { ...survival.hazards } },
       inventory: { ...invHud, slots: [...invHud.slots], recipes: [...invHud.recipes] },
+      progression: buildProgressionSnapshot(),
     };
   };
 
@@ -432,13 +585,22 @@ export function attachSurvivalBridge(
         lightAtInto(spec, alongM, pos.u, nowTimeS, lightScratch);
       });
 
-      let sheltered = false;
+      let campSheltered = false;
       if (shelterPos) {
         const ds = deltaPosS(pos, shelterPos, spec.circumferenceM);
         const du = pos.u - shelterPos.u;
         const shelterDist = Math.hypot(ds, du);
-        sheltered = Number.isFinite(shelterDist) && shelterDist <= SHELTER_RADIUS_M;
+        campSheltered = Number.isFinite(shelterDist) && shelterDist <= SHELTER_RADIUS_M;
       }
+      const buildingSheltered = liveBuildingEnclosure?.sheltered === true;
+      const sheltered = campSheltered || buildingSheltered;
+      const hearthBonusC = buildingSheltered
+        ? Math.round((liveBuildingEnclosure?.hearthWarmth ?? 0) * 12)
+        : 0;
+      const seasonTempC = liveEcologySeason?.tempDeltaC ?? 0;
+      const seasonWetScale = liveEcologySeason?.wetnessScale ?? 1;
+      const envelopeShielded = liveCraftEnvelope?.shielded === true;
+      const effectivePressurized = craftPressurized || envelopeShielded;
 
       let rawGroundH = pos.h;
       if (opts.getGroundHeightM) {
@@ -465,14 +627,22 @@ export function attachSurvivalBridge(
       const exerting = speedMps > 5.5 || inWater;
       const exertionNorm = Math.min(1, Math.max(0, (speedMps - 2) / 14 + (inWater ? 0.35 : 0)));
 
+      const biomeProfile = resolveSurvivalBiomeProfile(spec);
+      const cloakBonusC = computeInsulatedCloakBonusC(pack, biomeProfile.biomeHeatC);
+      const rawWind = Math.max(liveWeatherWindMps, Math.max(0, pos.h * 0.01));
+      const windDamp = buildingSheltered ? 1 - 0.75 * (liveBuildingEnclosure?.enclosure ?? 0.5) : 1;
       envScratch.altitudeM = pos.h;
       envScratch.airDensity = airDensityApprox(spec, pos.h);
       envScratch.sunVisible = lightScratch.sunVisible;
+      envScratch.biomeHeatC = biomeProfile.biomeHeatC + cloakBonusC + hearthBonusC + seasonTempC;
+      envScratch.precipCooling = effectivePressurized
+        ? 0
+        : Math.min(1, liveWeatherPrecipCooling * seasonWetScale);
       envScratch.inWater = inWater;
       envScratch.inFreshwater = inFresh;
       envScratch.sheltered = sheltered;
-      envScratch.pressurized = craftPressurized;
-      envScratch.windMps = Math.max(0, pos.h * 0.01);
+      envScratch.pressurized = effectivePressurized;
+      envScratch.windMps = effectivePressurized ? 0 : rawWind * windDamp;
       envScratch.exerting = exerting;
 
       stepSurvivalState(survival, envScratch, dtS, DEFAULT_SURVIVAL_TUNING);
@@ -534,11 +704,27 @@ export function attachSurvivalBridge(
       }
     } else if (detail.action === 'rest-warm') {
       if (survival.sheltered) {
-        survival.warmth = Math.min(100, survival.warmth + 35);
-        survival.health = Math.min(100, survival.health + 10);
+        const hasWarmHearth =
+          liveBuildingEnclosure?.sheltered === true &&
+          (liveBuildingEnclosure.hearthWarmth ?? 0) >= 0.25;
+        const warmthGain = hasWarmHearth ? 45 : 35;
+        const healthGain = hasWarmHearth ? 15 : 10;
+        survival.warmth = Math.min(100, survival.warmth + warmthGain);
+        survival.health = Math.min(100, survival.health + healthGain);
         survival.hazards.chilled = survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
         survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+        if (hasWarmHearth) {
+          lastNotice = 'Warmed by Modular Hearth Shelter (+45 warmth, +15 health).';
+        }
         audioBridge?.triggerActionCue('shelter-warmth');
+      } else if (removePackItem(pack, 'camp-torch', 1) >= 1) {
+        progress.torchesLit += 1;
+        survival.warmth = Math.min(100, survival.warmth + 28);
+        survival.hazards.chilled = survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+        survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+        lastNotice = 'Lit Resin Ember Torch (+28 warmth away from shelter).';
+        audioBridge?.triggerActionCue('shelter-warmth');
+        if (curSpec) saveSurvivalProgressState(curKey, progress, storage);
       }
     } else if (detail.action === 'respawn') {
       survival.hydration = DEFAULT_SURVIVAL_TUNING.respawnHydration;
@@ -564,12 +750,120 @@ export function attachSurvivalBridge(
     emitHud();
   };
 
+  const performFieldAction = (
+    action: SurvivalFieldActionKind,
+    customLabel?: string,
+  ): SurvivalFieldOutcome => {
+    if (stopped || !active || !curSpec) {
+      return { ok: false, action, message: 'Survival mode is inactive.' };
+    }
+    const view = app.readCurrentView?.();
+    const pos =
+      view && isFinitePos(view.pos) ? view.pos : (prevPos ?? { ts0: 0, s: 0, u: 0, h: 0 });
+    let rawGroundH = pos.h;
+    if (opts.getGroundHeightM) {
+      try {
+        rawGroundH = opts.getGroundHeightM(curSpec, pos);
+      } catch {
+        rawGroundH = pos.h;
+      }
+    }
+    const groundH = Number.isFinite(rawGroundH) ? rawGroundH : pos.h;
+
+    let outcome: SurvivalFieldOutcome;
+    if (action === 'forage' || action === 'gather' || action === 'salvage') {
+      outcome = performFieldHarvest(action, curSpec, pos, groundH, waterLevelM, pack, progress);
+    } else if (action === 'light-torch') {
+      if (removePackItem(pack, 'camp-torch', 1) >= 1) {
+        progress.torchesLit += 1;
+        survival.warmth = Math.min(100, survival.warmth + 28);
+        survival.hazards.chilled = survival.warmth <= DEFAULT_SURVIVAL_TUNING.warningThreshold;
+        survival.alert = computeAlertLevel(survival, DEFAULT_SURVIVAL_TUNING);
+        audioBridge?.triggerActionCue('shelter-warmth');
+        outcome = {
+          ok: true,
+          action,
+          itemId: 'camp-torch',
+          count: 1,
+          message: 'Lit Resin Ember Torch (+28 warmth).',
+        };
+      } else {
+        outcome = {
+          ok: false,
+          action,
+          message: 'No Resin Ember Torch in pack — craft one from 1 Resin Wood + 2 Reed Fibre.',
+        };
+      }
+    } else if (action === 'deploy-beacon') {
+      const res = deployShelterBeacon(
+        curSpec,
+        pos,
+        groundH,
+        waterLevelM,
+        pack,
+        progress,
+        nowFn(),
+        customLabel,
+      );
+      outcome = res.outcome;
+      if (res.camp) {
+        shelterPos = { ...res.camp.pos };
+        survival.sheltered = true;
+        survival.hazards.sheltered = true;
+        audioBridge?.triggerActionCue('shelter-warmth');
+      }
+    } else {
+      outcome = repairTransitRelay(curSpec, pos, pack, progress, nowFn());
+      if (outcome.ok) {
+        audioBridge?.triggerActionCue('visor-seal');
+      }
+    }
+
+    lastNotice = outcome.message;
+    savePackToStorage(curKey, pack);
+    saveSurvivalProgressState(curKey, progress, storage);
+    emitHud();
+    return outcome;
+  };
+
+  const onFieldAction = (ev: Event): void => {
+    if (stopped || !active) return;
+    const detail = (ev as CustomEvent<SurvivalFieldActionDetail>).detail;
+    if (!detail || typeof detail.action !== 'string') return;
+    performFieldAction(detail.action, detail.label);
+  };
+
+  const onWeatherUpdate = (ev: Event): void => {
+    if (stopped || !active) return;
+    const d = (ev as CustomEvent<Record<string, unknown>>).detail;
+    if (!d || typeof d !== 'object') return;
+    const rain =
+      typeof d.rain === 'number' && Number.isFinite(d.rain)
+        ? Math.max(0, Math.min(1, d.rain))
+        : typeof d.precip === 'number' && Number.isFinite(d.precip)
+          ? Math.max(0, Math.min(1, d.precip))
+          : null;
+    const snow =
+      typeof d.snow === 'number' && Number.isFinite(d.snow) ? Math.max(0, Math.min(1, d.snow)) : 0;
+    if (rain !== null) {
+      liveWeatherPrecipCooling = Math.max(0, Math.min(1, rain * 0.7 + snow));
+    }
+    if (typeof d.windMps === 'number' && Number.isFinite(d.windMps)) {
+      liveWeatherWindMps = Math.max(0, Math.min(60, d.windMps));
+    }
+  };
+
   const onInventoryAction = (ev: Event): void => {
     if (stopped || !active) return;
     const detail = (ev as CustomEvent<InventoryActionDetail>).detail;
     if (!detail) return;
     if (detail.action === 'craft' && detail.recipeId) {
-      craftPackRecipe(pack, detail.recipeId, survival.sheltered, true);
+      const res = craftPackRecipe(pack, detail.recipeId, survival.sheltered, true);
+      lastNotice = res.crafted
+        ? `Crafted ${res.outputCount ?? 1}× ${res.outputItemId ?? detail.recipeId}.`
+        : res.reason === 'requires-shelter'
+          ? 'Return to a Shelter Beacon camp to craft shelter recipes.'
+          : 'Missing ingredients or pack space to craft recipe.';
     } else if (detail.action === 'consume' && typeof detail.slotIndex === 'number') {
       const res = consumePackItem(pack, detail.slotIndex, true);
       if (res.consumed) applyConsumable(res.hydrationGain, res.nutritionGain, res.warmthGain);
@@ -597,10 +891,87 @@ export function attachSurvivalBridge(
     emitHud();
   };
 
+  const isNearCampShelter = (): boolean => {
+    if (
+      !shelterPos ||
+      !curSpec ||
+      !Number.isFinite(curSpec.circumferenceM) ||
+      curSpec.circumferenceM <= 0
+    ) {
+      return false;
+    }
+    const view = app.readCurrentView?.();
+    const pos = view && isFinitePos(view.pos) ? view.pos : prevPos;
+    if (!pos) return false;
+    const ds = deltaPosS(pos, shelterPos, curSpec.circumferenceM);
+    const du = pos.u - shelterPos.u;
+    const dist = Math.hypot(ds, du);
+    return Number.isFinite(dist) && dist <= SHELTER_RADIUS_M;
+  };
+
+  const onBuildingEnclosure = (ev: Event): void => {
+    if (stopped || !active || !ev || seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const parsed = parseSurvivalBuildingEnclosure((ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    liveBuildingEnclosure = parsed.active ? parsed : null;
+    const nextSheltered = isNearCampShelter() || liveBuildingEnclosure?.sheltered === true;
+    survival.sheltered = nextSheltered;
+    survival.hazards.sheltered = nextSheltered;
+    emitHud();
+  };
+
+  const onEcologyUpdate = (ev: Event): void => {
+    if (stopped || !active || !ev || seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const parsed = parseSurvivalEcologyEvent((ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    liveEcologySeason = parsed;
+    emitHud();
+  };
+
+  const onCraftEnvelopeUpdate = (ev: Event): void => {
+    if (stopped || !active || !ev || seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const parsed = parseSurvivalCraftEnvelope((ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    liveCraftEnvelope = parsed;
+    const nextPressurized = craftPressurized || parsed.shielded;
+    if (nextPressurized !== survival.pressurized) {
+      survival.pressurized = nextPressurized;
+      safeCall(() => {
+        audioBridge?.sync({
+          airDensity: survival.airDensity,
+          pressurized: nextPressurized,
+          sheltered: survival.sheltered,
+          warmth: survival.warmth,
+          oxygen: survival.air,
+          exertion: 0,
+          chilled: survival.hazards.chilled,
+          hypoxic: survival.hazards.hypoxia,
+          active,
+        });
+      });
+    }
+    emitHud();
+  };
+
+  const passiveOpts: AddEventListenerOptions = { passive: true };
   doc?.addEventListener(SURVIVAL_READY_EVENT, onReady);
   doc?.addEventListener(INVENTORY_READY_EVENT, onReady);
   doc?.addEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction);
   doc?.addEventListener(INVENTORY_ACTION_EVENT, onInventoryAction);
+  doc?.addEventListener(SURVIVAL_FIELD_ACTION_EVENT, onFieldAction);
+  doc?.addEventListener('arcward:weather', onWeatherUpdate);
+  doc?.addEventListener('arcward:weather-coupled', onWeatherUpdate);
+  doc?.addEventListener(SURVIVAL_BUILDING_ENCLOSURE_EVENT, onBuildingEnclosure, passiveOpts);
+  doc?.addEventListener(SURVIVAL_ECOLOGY_EVENT, onEcologyUpdate, passiveOpts);
+  doc?.addEventListener(SURVIVAL_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeUpdate, passiveOpts);
+  if (win && (win as unknown) !== (doc as unknown)) {
+    win.addEventListener(SURVIVAL_BUILDING_ENCLOSURE_EVENT, onBuildingEnclosure, passiveOpts);
+    win.addEventListener(SURVIVAL_ECOLOGY_EVENT, onEcologyUpdate, passiveOpts);
+    win.addEventListener(SURVIVAL_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeUpdate, passiveOpts);
+  }
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
   const simChannel = (
@@ -618,10 +989,11 @@ export function attachSurvivalBridge(
       const nextPress = msg.telemetry.mounted === true && msg.telemetry.tier === 'ship';
       if (nextPress !== craftPressurized) {
         craftPressurized = nextPress;
-        survival.pressurized = nextPress;
+        const effectivePress = craftPressurized || liveCraftEnvelope?.shielded === true;
+        survival.pressurized = effectivePress;
         audioBridge?.sync({
           airDensity: survival.airDensity,
-          pressurized: craftPressurized,
+          pressurized: effectivePress,
           sheltered: survival.sheltered,
           warmth: survival.warmth,
           oxygen: survival.air,
@@ -636,7 +1008,10 @@ export function attachSurvivalBridge(
 
   const unsubRing = app.onRingChange?.((next) => {
     if (stopped || !next || typeof next !== 'object') return;
-    if (curSpec) savePackToStorage(curKey, pack);
+    if (curSpec) {
+      savePackToStorage(curKey, pack);
+      saveSurvivalProgressState(curKey, progress, storage);
+    }
     resetForRing(next.spec);
     safeCall(() => audioBridge?.onRingSwap(next.spec));
     emitHud();
@@ -664,6 +1039,7 @@ export function attachSurvivalBridge(
       visible = !visible;
       if (!stopped) emitHud();
     },
+    performFieldAction,
     sampleNow,
     getSnapshot: snapshot,
     stop() {
@@ -675,12 +1051,52 @@ export function attachSurvivalBridge(
       safeCall(offSim);
       safeCall(unsubRing);
       safeCall(() => audioBridge?.stop());
+      safeCall(() => fieldHud?.stop());
+      fieldHud = null;
       safeCall(() => doc?.removeEventListener(SURVIVAL_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(INVENTORY_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(SURVIVAL_ACTION_EVENT, onSurvivalAction));
       safeCall(() => doc?.removeEventListener(INVENTORY_ACTION_EVENT, onInventoryAction));
+      safeCall(() => doc?.removeEventListener(SURVIVAL_FIELD_ACTION_EVENT, onFieldAction));
+      safeCall(() => doc?.removeEventListener('arcward:weather', onWeatherUpdate));
+      safeCall(() => doc?.removeEventListener('arcward:weather-coupled', onWeatherUpdate));
+      safeCall(() =>
+        doc?.removeEventListener(
+          SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+          onBuildingEnclosure,
+          passiveOpts,
+        ),
+      );
+      safeCall(() =>
+        doc?.removeEventListener(SURVIVAL_ECOLOGY_EVENT, onEcologyUpdate, passiveOpts),
+      );
+      safeCall(() =>
+        doc?.removeEventListener(SURVIVAL_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeUpdate, passiveOpts),
+      );
+      if (win && (win as unknown) !== (doc as unknown)) {
+        safeCall(() =>
+          win.removeEventListener(
+            SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+            onBuildingEnclosure,
+            passiveOpts,
+          ),
+        );
+        safeCall(() =>
+          win.removeEventListener(SURVIVAL_ECOLOGY_EVENT, onEcologyUpdate, passiveOpts),
+        );
+        safeCall(() =>
+          win.removeEventListener(
+            SURVIVAL_CRAFT_ENVELOPE_EVENT,
+            onCraftEnvelopeUpdate,
+            passiveOpts,
+          ),
+        );
+      }
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
-      if (curSpec) savePackToStorage(curKey, pack);
+      if (curSpec) {
+        savePackToStorage(curKey, pack);
+        saveSurvivalProgressState(curKey, progress, storage);
+      }
       emitHud();
       safeCall(() => obs.event('survival.stop', {}));
     },

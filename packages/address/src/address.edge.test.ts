@@ -1,6 +1,13 @@
 import type { WorldAddress } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import { formatAddress, parseAddress } from './address.ts';
+import {
+  formatAddress,
+  isSharedAddress,
+  parseAddress,
+  toggleSharedAddress,
+  toSharedAddress,
+  toUntouchedAddress,
+} from './address.ts';
 import { featureName } from './feature-names.ts';
 import { normaliseRingName, randomRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
@@ -226,5 +233,126 @@ describe('review edge cases', () => {
 
     expect(randomRingName(null as unknown as () => number)).toBe('baba-baba');
     expect(typeof featureName(123 as unknown as string, 7)).toBe('string');
+  });
+
+  it('guards /w/ empty segments, control chars, non-boolean shared values, and invalid helper inputs', () => {
+    expect(parseAddress('/w//tavu-mirel')).toEqual({ error: 'empty path segment' });
+    expect(parseAddress('/w/x//tavu-mirel')).toEqual({ error: 'empty path segment' });
+    expect(parseAddress('/w/amber\x00hollow')).toHaveProperty('error');
+    expect(ok('/w/x/tavu-mirel/')).toEqual({
+      ring: 'x',
+      shared: true,
+      sector: 'tavu-mirel',
+      overrides: {},
+      flags: [],
+    });
+
+    // Non-boolean truthy shared values do not accidentally emit /w/ links.
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        shared: 'yes' as unknown as boolean,
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe('/r/amber-hollow');
+    expect(isSharedAddress(null)).toBe(false);
+    expect(isSharedAddress(undefined)).toBe(false);
+    expect(
+      isSharedAddress({
+        ring: 'amber-hollow',
+        shared: 1 as unknown as boolean,
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe(false);
+    expect(() => toSharedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
+    expect(() => toUntouchedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
+    expect(() => toggleSharedAddress(null as unknown as WorldAddress)).toThrow(RangeError);
+  });
+
+  it('drops invalid or out-of-range ends and bands values on parseAddress and formatAddress (#2219)', () => {
+    for (const bad of ['CAPS', 'dome', 'open', 'rim ', 'caps!']) {
+      expect(ok(`/r/x?ends=${bad}`).overrides).toEqual({});
+    }
+    for (const badBands of ['0', '-2', '3', '5', '11', '14', '2.5', 'abc', '1e30']) {
+      expect(ok(`/r/x?bands=${badBands}`).overrides).toEqual({});
+    }
+
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          ends: 'dome' as unknown as WorldAddress['overrides']['ends'],
+          bands: 3,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          ends: 123 as unknown as WorldAddress['overrides']['ends'],
+          bands: 14,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          bands: Number.NaN,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x');
+    expect(
+      formatAddress({
+        ring: 'x',
+        overrides: {
+          ends: 'caps',
+          bands: 2.5,
+        },
+        flags: [],
+      }),
+    ).toBe('/r/x?ends=caps');
+  });
+
+  it('parses protocol-relative /r/ and /w/ origins, bounds formatAddress sector/look/arrays, and fast-rejects huge sectors', () => {
+    const protoRel = ok(
+      '//arcward.app/r/island-three/tavu-mirel/12.5,-4?ends=caps&bands=6&gen=oneill-banded-v1#spot',
+    );
+    expect(formatAddress(protoRel)).toBe(
+      '/r/island-three/tavu-mirel/12.5,-4?gen=oneill-banded-v1&ends=caps&bands=6',
+    );
+    expect(formatAddress(ok('//arcward.app/w/island-three?ends=caps&bands=12'))).toBe(
+      '/w/island-three?ends=caps&bands=12',
+    );
+    // Double-slash inside path still fails as empty segment.
+    expect(parseAddress('/r//tavu-mirel')).toEqual({ error: 'empty path segment' });
+
+    expect(
+      formatAddress({
+        ring: 'x',
+        sector: 'a'.repeat(80),
+        x: 1,
+        y: 2,
+        look: [10, 20, 30] as unknown as [number, number],
+        overrides: [] as unknown as WorldAddress['overrides'],
+        flags: [],
+      }),
+    ).toBe('/r/x');
+
+    const arr = Object.assign([], { ring: 'x', shared: true }) as unknown as WorldAddress;
+    expect(isSharedAddress(arr)).toBe(false);
+    expect(() => formatAddress(arr)).toThrow(RangeError);
+    expect(() => toSharedAddress(arr)).toThrow(RangeError);
+    expect(() => toUntouchedAddress(arr)).toThrow(RangeError);
+    expect(() => toggleSharedAddress(arr)).toThrow(RangeError);
+
+    expect(decodeSector(`${'ba'.repeat(1000)}-${'ba'.repeat(1000)}`)).toBeNull();
+    expect(wordToNumber('ba'.repeat(1000), 4)).toBeNull();
   });
 });

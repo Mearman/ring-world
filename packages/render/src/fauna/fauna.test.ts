@@ -13,7 +13,13 @@ import {
   packFaunaBatchInto,
 } from './batch.ts';
 import { buildAllFaunaMeshes } from './meshes.ts';
-import { FAUNA_SHADER_WGSL, FaunaPass, flag } from './pass.ts';
+import {
+  buildFaunaShaderWgsl,
+  FAUNA_SHADER_F16_WGSL,
+  FAUNA_SHADER_WGSL,
+  FaunaPass,
+  flag,
+} from './pass.ts';
 import {
   FAUNA_BODY_PLANS,
   FAUNA_FLAG,
@@ -432,9 +438,14 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(fallbackViewports).toEqual([[0, 0, 1280, 720, 0, 1]]);
       expect(fallbackScissors).toEqual([[0, 0, 1280, 720]]);
 
-      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, partial internalSize, and fragment discard.
-      expect(FAUNA_SHADER_WGSL).toContain('sunLen > 1e-6');
-      expect(FAUNA_SHADER_WGSL).toContain('nLen > 1e-6');
+      // 6) WGSL guards against pow(0) UB, zero-length normal/sunDir, partial internalSize, fragment discard,
+      // and packs f16 varyings/shading conditionally without changing f32 baseline parity (#736).
+      expect(FAUNA_SHADER_WGSL).toContain('sunLenSq > 1e-12');
+      expect(FAUNA_SHADER_WGSL).toContain('nLenSq > 1e-12');
+      expect(FAUNA_SHADER_WGSL).toContain('approxDistSq > fadeStart * fadeStart');
+      expect(FAUNA_SHADER_WGSL).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
+      expect(FAUNA_SHADER_WGSL).toContain('normRough: fvec4');
+      expect(FAUNA_SHADER_WGSL).toContain('albedoGlow: fvec4');
       expect(FAUNA_SHADER_WGSL).toContain(
         'frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5',
       );
@@ -446,6 +457,27 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       expect(FAUNA_SHADER_WGSL).not.toContain(
         'pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 3.0)',
       );
+      expect(FAUNA_SHADER_WGSL.startsWith('alias ff16 = f32;')).toBe(true);
+      expect(FAUNA_SHADER_WGSL).not.toContain('enable f16;');
+
+      const f16Shader = buildFaunaShaderWgsl(true);
+      expect(f16Shader.startsWith('enable f16;\nalias ff16 = f16;')).toBe(true);
+      expect(f16Shader).toContain('alias fvec4 = vec4<f16>;');
+
+      // 6b) FaunaPass.init() activates enable f16; only when device.features.has('shader-f16').
+      const shaderCodes: string[] = [];
+      const f16Device = {
+        ...mockDevice,
+        features: new Set(['shader-f16']),
+        createShaderModule(desc: GPUShaderModuleDescriptor) {
+          shaderCodes.push(desc.code);
+          return {};
+        },
+      } as unknown as GPUDevice;
+      const f16Pass = new FaunaPass();
+      await f16Pass.init(f16Device, small);
+      expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+      f16Pass.destroy();
 
       pass.destroy();
 
@@ -588,6 +620,141 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       pass.encode(ctx);
       expect(paramsWrites.length).toBe(5);
 
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('builds organic lofted silhouettes within tight Metal 3 VRAM budget and includes spine/wing articulation & twilight bioluminescence', () => {
+    const atlas = buildAllFaunaMeshes();
+    const totalVram = atlas.vertices.byteLength + atlas.indices.byteLength;
+    expect(totalVram).toBeLessThan(128 * 1024);
+    for (const r of atlas.ranges) {
+      expect(r.indexCount / 3).toBeGreaterThanOrEqual(120);
+      expect(r.indexCount / 3).toBeLessThanOrEqual(320);
+    }
+
+    expect(FAUNA_SHADER_WGSL).toContain('let spineWave = sin(phase - p.x * 3.4);');
+    expect(FAUNA_SHADER_WGSL).toContain('let wingPhase = phase - span * 0.72;');
+    expect(FAUNA_SHADER_WGSL).toContain(
+      'let twilight = clamp(ff16(1.0) - sunVisH * smoothstep(ff16(-0.02), ff16(0.24), L.z), ff16(0.0), ff16(1.0));',
+    );
+    expect(FAUNA_SHADER_WGSL).toContain('let bioEmissive =');
+    expect(FAUNA_SHADER_WGSL).toContain('let subsurface =');
+    expect(FAUNA_SHADER_WGSL).toContain('let sunRim =');
+    expect(FAUNA_SHADER_WGSL).toContain('let hdrScale =');
+    expect(FAUNA_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(FAUNA_SHADER_F16_WGSL).toContain('alias ff16 = f16;');
+    expect(FAUNA_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(FAUNA_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    expect(FAUNA_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(FAUNA_SHADER_F16_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+  });
+
+  it('exposes usingF16/reducedMotion telemetry, applies scaled viewports on standalone passes, and guards missing resources', async () => {
+    const small = ringSpecFromName('amber-hollow', presets.small).spec;
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 0x02,
+      TEXTURE_BINDING: 0x04,
+      RENDER_ATTACHMENT: 0x10,
+    });
+
+    const viewports: Array<[number, number, number, number]> = [];
+    const scissors: Array<[number, number, number, number]> = [];
+    let shaderCode = '';
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: new Set(hasF16 ? ['shader-f16'] : []),
+        createShaderModule: (desc: { code: string }) => {
+          shaderCode = desc.code;
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy() {} }),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer() {}, writeTexture() {} },
+      }) as unknown as GPUDevice;
+
+    try {
+      const pass = new FaunaPass({ reducedMotion: true });
+      expect(pass.reducedMotion).toBe(true);
+      expect(pass.usingF16).toBe(false);
+
+      await pass.init(makeDevice(true), small);
+      expect(pass.usingF16).toBe(true);
+      expect(shaderCode).toContain('enable f16;');
+
+      const cam = { ts0: 10, s: 0, u: 0, h: 10 };
+      pass.setFaunaBatch(
+        buildFaunaBatchFromItems('standalone-vp', [
+          { ts0: 10, s: 18, u: 2, h: 10, yawRad: 0, speedMps: 3, bodyPlan: 'glider' },
+        ]),
+      );
+
+      const recEnc = {
+        setViewport(x: number, y: number, w: number, h: number) {
+          viewports.push([x, y, w, h]);
+        },
+        setScissorRect(x: number, y: number, w: number, h: number) {
+          scissors.push([x, y, w, h]);
+        },
+        setPipeline() {},
+        setBindGroup() {},
+        setVertexBuffer() {},
+        setIndexBuffer() {},
+        drawIndexed() {},
+        end() {},
+      } as unknown as GPURenderPassEncoder;
+
+      // Standalone pass under HiFi-TAA dynamic resolution (prepassRan: true forces standalone writable-depth pass).
+      const scaledCtx = {
+        width: 1920,
+        height: 1080,
+        timeS: 2.0,
+        ring: small,
+        view: { ...cam, yaw: 0, pitch: 0 },
+        origin: cam,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        encoder: { beginRenderPass: () => recEnc } as unknown as GPUCommandEncoder,
+        sharedColorPass: { encoder: recEnc, hasDepth: true },
+        prepassRan: true,
+        targets: { internalWidth: 1440, internalHeight: 810 },
+      } as unknown as HifiFrameContext;
+
+      pass.encode(scaledCtx);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(viewports).toEqual([[0, 0, 1440, 810]]);
+      expect(scissors).toEqual([[0, 0, 1440, 810]]);
+
+      // Defensive skip when frameUniforms or standalone depthView is missing.
+      pass.encode({ ...scaledCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      pass.encode({ ...scaledCtx, depthView: undefined as unknown as GPUTextureView });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      await pass.init(makeDevice(false), small);
+      expect(pass.usingF16).toBe(false);
+      expect(shaderCode).not.toContain('enable f16;');
+      pass.setReducedMotion(false);
+      expect(pass.reducedMotion).toBe(false);
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();

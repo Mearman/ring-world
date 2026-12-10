@@ -2,20 +2,23 @@
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
+import { handleMcp, MCP_ENDPOINT } from './mcp/handler.ts';
 import { injectOgMeta } from './og/html.ts';
 import { buildOgMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handleAdmin, isAdminPath } from './routes/admin.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
-import { handleHealth } from './routes/health.ts';
+import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
+import { handleSharedDirectory, SHARED_DIRECTORY_ENDPOINT } from './routes/shared-directory.ts';
+import { handleSharedEdits, isSharedEditsPath } from './routes/shared-edits.ts';
 import { handleWorld, WORLD_ENDPOINT_PREFIX } from './routes/world.ts';
 import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
-export { WORLD_ENDPOINT_PREFIX };
+export { MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
 
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
@@ -133,11 +136,25 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
 /** Routes a request; the caller adds the headers. */
 export async function route(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
-  // Source maps and the private /__sourcemaps__ asset prefix are never served publicly (#37).
-  if (isBlockedSourceMapPath(pathname)) {
+  // Source maps, private /__sourcemaps__, and internal /__build-meta.json are never served directly.
+  if (isBlockedSourceMapPath(pathname) || pathname === BUILD_META_ASSET_PATH) {
     return json({ error: 'not found' }, 404);
   }
+  // Public liveness + deployed commit SHA endpoint (`GET /health`, `HEAD /health`).
+  if (pathname === PUBLIC_HEALTH_ENDPOINT) {
+    return handleHealth(request, env);
+  }
+  // Streamable HTTP Remote Headless MCP endpoint (`POST /mcp` JSON-RPC 2.0, `GET /mcp` discovery).
+  if (pathname === MCP_ENDPOINT) {
+    return handleMcp(request, env);
+  }
   if (pathname.startsWith('/_/')) {
+    if (pathname === SHARED_DIRECTORY_ENDPOINT) {
+      return handleSharedDirectory(request, env);
+    }
+    if (isSharedEditsPath(pathname)) {
+      return handleSharedEdits(request, env);
+    }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);
     }

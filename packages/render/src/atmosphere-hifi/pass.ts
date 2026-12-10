@@ -673,7 +673,7 @@ export class AtmosphereHifiPass implements RenderPass {
 
         cp.setPipeline(msPipe);
         cp.setBindGroup(0, msBG);
-        cp.dispatchWorkgroups(Math.ceil(cfg.msSize / 8), Math.ceil(cfg.msSize / 8));
+        cp.dispatchWorkgroups(cfg.msSize, cfg.msSize);
 
         sk[0] = p.airThicknessM;
         sk[1] = p.density;
@@ -768,7 +768,7 @@ export class AtmosphereHifiPass implements RenderPass {
 
       cp.setPipeline(froxPipe);
       cp.setBindGroup(0, this.#froxelBG);
-      cp.dispatchWorkgroups(Math.ceil(cfg.froxelW / 8), Math.ceil(cfg.froxelH / 8));
+      cp.dispatchWorkgroups(Math.ceil(cfg.froxelW / 4), Math.ceil(cfg.froxelH / 4));
     } finally {
       cp.end();
     }

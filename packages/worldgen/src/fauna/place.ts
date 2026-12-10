@@ -7,8 +7,14 @@ import { hash2, hash3, seed32, toUnit } from '@arcward/rng';
 import { climateInto, createClimateSample } from '../climate/climate.ts';
 import type { RingContext } from '../context/ring-context.ts';
 import { ECOLOGY_ROLE_ID, type EcologyGrid, sampleEcologyInto } from '../ecology/index.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { groundAndWaterAt, heightAt } from '../terrain/layers.ts';
 import { carvePoint, type WaterInfo } from '../water/carve/valley.ts';
+import {
+  isFaunaPosInOneillWindow,
+  oneillFaunaBandPairCount,
+  resolveFaunaProfileForSpec,
+} from './profiles.ts';
 import {
   FAUNA_CELL_CAP,
   FAUNA_CELL_SIZE_M,
@@ -357,7 +363,16 @@ export function placeFaunaCell(
     }
   }
 
-  let wasmRt = candCount > 0 ? acquireFaunaWasmRuntime(ctx) : null;
+  const faunaProfile = resolveFaunaProfileForSpec(ctx.spec);
+  const optBPairs = oneillFaunaBandPairCount(ctx.spec);
+  const landPoolScale = faunaProfile.landScale;
+  const seaPoolScale = faunaProfile.seaScale;
+  const airPoolScale = faunaProfile.airScale;
+  const constructPoolScale = faunaProfile.constructScale;
+
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  let wasmRt =
+    customGen === null && optBPairs === 0 && candCount > 0 ? acquireFaunaWasmRuntime(ctx) : null;
   if (wasmRt !== null) {
     for (let c = 0; c < candCount; c++) {
       fillFaunaWasmTriplet(
@@ -405,10 +420,18 @@ export function placeFaunaCell(
     }
     if (!Number.isFinite(groundH)) continue;
 
-    const isDeepSea = groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
+    const inOptBWindow = optBPairs > 0 && isFaunaPosInOneillWindow(ctx.spec, ts0Base, localS);
+    const isFoundation =
+      inOptBWindow ||
+      (customGen !== null &&
+        customGen.materialAt(ctx, ts0Base, localS, worldU, groundH) === ctx.materialIds.foundation);
+    const isDeepSea = !isFoundation && groundH <= ctx.waterLevelM - MIN_SEA_DEPTH_M;
     const isInlandWater =
-      groundH >= ctx.waterLevelM && scratchWater.kind > 0 && groundH < scratchWater.surfaceM;
-    const isDryLand = groundH >= ctx.waterLevelM && !isInlandWater;
+      !isFoundation &&
+      groundH >= ctx.waterLevelM &&
+      scratchWater.kind > 0 &&
+      groundH < scratchWater.surfaceM;
+    const isDryLand = !isFoundation && groundH >= ctx.waterLevelM && !isInlandWater;
 
     let standable = false;
     if (isDryLand) {
@@ -446,14 +469,16 @@ export function placeFaunaCell(
     let spIdx: number;
     let poolWeight: number;
     if (isDeepSea) {
-      poolWeight = seaSum + airSum * 0.3;
+      const seaW = seaPoolScale === 1 ? seaSum : seaSum * seaPoolScale;
+      const airScaleSea = airPoolScale === 1 ? 0.3 : 0.3 * airPoolScale;
+      poolWeight = seaW + airSum * airScaleSea;
       if (!(poolWeight > 0)) continue;
       spIdx = pickFromPools(
         toUnit(h0 ^ 0x517c_c1b7),
         catalog.seaIds,
-        1,
+        seaPoolScale,
         catalog.airIds,
-        0.3,
+        airScaleSea,
         EMPTY_U16 as unknown as readonly number[],
         0,
         scratchWeights,
@@ -461,22 +486,25 @@ export function placeFaunaCell(
         poolWeight,
       );
     } else if (standable) {
-      poolWeight = landSum + airSum * 0.45 + constructSum * 1.4;
+      const landW = landPoolScale === 1 ? landSum : landSum * landPoolScale;
+      const airScaleLand = airPoolScale === 1 ? 0.45 : 0.45 * airPoolScale;
+      const constructScaleLand = constructPoolScale === 1 ? 1.4 : 1.4 * constructPoolScale;
+      poolWeight = landW + airSum * airScaleLand + constructSum * constructScaleLand;
       if (!(poolWeight > 0)) continue;
       spIdx = pickFromPools(
         toUnit(h0 ^ 0x517c_c1b7),
         catalog.landIds,
-        1,
+        landPoolScale,
         catalog.airIds,
-        0.45,
+        airScaleLand,
         catalog.constructIds,
-        1.4,
+        constructScaleLand,
         scratchWeights,
         speciesCount,
         poolWeight,
       );
     } else {
-      // Steep cliff wall or inland river surface -> aerial glider only.
+      // Steep cliff wall, inland river surface, or O'Neill Option B glass bay -> aerial glider only.
       if (!(airSum > 0) || uOcc >= 0.42) continue;
       spIdx = pickFromPools(
         toUnit(h0 ^ 0x517c_c1b7),

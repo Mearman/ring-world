@@ -110,7 +110,40 @@ export const TOP_CENTRE_PANEL_IDS: readonly string[] = ['survey-readout'];
  * Panels that move to the bottom centre, between the thumbs, on a landscape phone. In
  * portrait the touch pad is wider than the right third, so they join the top centre flow.
  */
-export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint'];
+export const BOTTOM_CENTRE_PANEL_IDS: readonly string[] = ['controls-hint', 'audio-captions'];
+
+/**
+ * Panels that stay in place on a phone (the Menu trigger itself, thumb touch controls, and
+ * non-interactive full-viewport or top-bar HUD overlays that never intrude into thumb zones).
+ * Every other panel (M1–M6 and future opt-in panels) automatically folds into `.aw-sheet`.
+ */
+export const PHONE_STAY_PANEL_IDS: ReadonlySet<string> = new Set([
+  'mobile-menu',
+  'touch-controls',
+  'reticle',
+  'compass',
+  'waypoints',
+  'survey-callouts',
+  'discovery-toast',
+]);
+
+const TOP_CENTRE_SET: ReadonlySet<string> = new Set(TOP_CENTRE_PANEL_IDS);
+const BOTTOM_CENTRE_SET: ReadonlySet<string> = new Set(BOTTOM_CENTRE_PANEL_IDS);
+
+export type PhonePanelPlacement = 'sheet' | 'top-centre' | 'bottom-centre' | 'stay';
+
+/**
+ * Decides where a mounted overlay panel lives when the phone layout is active.
+ * Any panel not explicitly in the HUD/touch stay list or centre slots folds dynamically into
+ * `.aw-sheet` so M2–M6 panels cannot intrude into landscape/portrait thumb zones.
+ */
+export function classifyPhonePanel(panelId: string | null | undefined): PhonePanelPlacement {
+  if (!panelId) return 'stay';
+  if (TOP_CENTRE_SET.has(panelId)) return 'top-centre';
+  if (BOTTOM_CENTRE_SET.has(panelId)) return 'bottom-centre';
+  if (PHONE_STAY_PANEL_IDS.has(panelId)) return 'stay';
+  return 'sheet';
+}
 
 /** The phone layout's CSS. All of it is under `.aw-ui.aw-phone`. */
 export const PHONE_CSS = `
@@ -206,6 +239,8 @@ export const PHONE_CSS = `
   overflow: auto;
   display: flex;
   flex-direction: column;
+  align-items: center;
+  gap: 6px;
   pointer-events: none;
 }
 .aw-ui.aw-phone .aw-phone-bottom > .aw-panel { max-width: 100%; }
@@ -298,6 +333,8 @@ export const PHONE_CSS = `
 }
 .aw-ui.aw-phone .aw-sheet-body > .aw-panel {
   max-width: none;
+  max-height: none;
+  overflow: visible;
   backdrop-filter: none;
   box-shadow: none;
 }

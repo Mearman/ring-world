@@ -1,8 +1,17 @@
-import type { LightKind, RingOverrides, WorldAddress } from '@arcward/core';
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  type LightKind,
+  type RingEnds,
+  type RingOverrides,
+  type WorldAddress,
+} from '@arcward/core';
 import { normaliseRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
 
 const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
+const RING_ENDS: readonly RingEnds[] = ['rim', 'caps'];
+const MAX_CYLINDER_BANDS = 12;
 
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
@@ -98,6 +107,23 @@ function parseDay(s: string | null): number | undefined {
   return Number.isFinite(v) && v > 0 && v <= MAX_ABS ? v : undefined;
 }
 
+/**
+ * Parses `bands` override: `1` (continuous land, default) or an even integer in `[2, MAX_CYLINDER_BANDS]`
+ * (alternating land and window strips). Invalid or out-of-range values return `undefined`.
+ */
+function parseBands(s: string | null): number | undefined {
+  const n = parseNum(s);
+  if (
+    n === undefined ||
+    !Number.isInteger(n) ||
+    n < 1 ||
+    (n > 1 && (n % 2 !== 0 || n > MAX_CYLINDER_BANDS))
+  ) {
+    return undefined;
+  }
+  return n;
+}
+
 /** The largest unit that divides the day length exactly. */
 function formatDay(s: number): string {
   const v = Math.round(s);
@@ -116,8 +142,10 @@ function decodeSegment(s: string): string | null {
 }
 
 /**
- * Parses `/r/<ring>[/<sector>[/<x>,<y>]][?query]` (07). A full URL is accepted too; its
- * origin and fragment are ignored. The ring name is normalised and the sector checked.
+ * Parses `/r/<ring>[/<sector>[/<x>,<y>]][?query]` (untouched generated ring, 07) or
+ * `/w/<ring>[/<sector>[/<x>,<y>]][?query]` (canonical shared world, decision
+ * `2026-12-08-shared-world-address`). A full URL is accepted too; its origin and fragment
+ * are ignored. The ring name is normalised and the sector checked.
  *
  * Structural problems (no ring, unknown path, a sector that fails its check, a bad
  * position) are errors. A bad or out-of-range optional parameter is dropped instead, so a
@@ -125,7 +153,7 @@ function decodeSegment(s: string): string | null {
  */
 export function parseAddress(pathAndQuery: string): WorldAddress | { error: string } {
   if (typeof pathAndQuery !== 'string') {
-    return { error: 'not a ring address: expected /r/<ring>' };
+    return { error: 'not a ring address: expected /r/<ring> or /w/<ring>' };
   }
   let input = pathAndQuery.trim();
   if (input.length > MAX_ADDRESS_LENGTH) {
@@ -136,6 +164,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   }
   const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(input);
   if (origin) input = input.slice(origin[0].length);
+  else {
+    const protoRel = /^\/\/[^/?#]+(?=\/[rw](?:\/|$))/i.exec(input);
+    if (protoRel) input = input.slice(protoRel[0].length);
+  }
   const hash = input.indexOf('#');
   if (hash >= 0) input = input.slice(0, hash);
   const q = input.indexOf('?');
@@ -145,10 +177,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   // Only the slashes at either end are optional; an empty segment inside the path is an
   // error, so `/r//tavu-mirel` does not open the ring `tavu-mirel`.
   const segs = path.replace(/^\/+|\/+$/g, '').split('/');
-  if (segs[0] === 'w') {
-    return { error: 'shared world addresses (/w/) are not supported yet' };
+  const shared = segs[0] === 'w';
+  if (segs[0] !== 'r' && !shared) {
+    return { error: 'not a ring address: expected /r/<ring> or /w/<ring>' };
   }
-  if (segs[0] !== 'r') return { error: 'not a ring address: expected /r/<ring>' };
   if (segs.includes('')) return { error: 'empty path segment' };
   if (segs.length > 4) return { error: 'too many path segments' };
 
@@ -156,7 +188,9 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   const ring = rawRing === null ? '' : normaliseRingName(rawRing);
   if (ring === '') return { error: 'missing ring name' };
 
-  const a: WorldAddress = { ring, overrides: {}, flags: [] };
+  const a: WorldAddress = shared
+    ? { ring, shared: true, overrides: {}, flags: [] }
+    : { ring, overrides: {}, flags: [] };
 
   if (segs[2] !== undefined) {
     const sector = (decodeSegment(segs[2]) ?? '').trim().toLowerCase();
@@ -209,6 +243,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
   const star = className(query.get('star'));
   if (star) o.starClass = star;
+  const ends = oneOf(RING_ENDS, query.get('ends'));
+  if (ends && ends !== DEFAULT_RING_ENDS) o.ends = ends;
+  const bands = parseBands(query.get('bands'));
+  if (bands !== undefined && bands !== DEFAULT_RING_BANDS) o.bands = bands;
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -238,20 +276,25 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
 /**
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
- * ocean, star), then flags (sorted). Leaving a field out is how a caller says "default":
- * for example the app shell omits `gen` when it is the latest version.
+ * ocean, star, ends, bands), then flags (sorted). Leaving a field out is how a caller says
+ * "default": for example the app shell omits `gen` when it is the latest version, and
+ * `ends: 'rim'` / `bands: 1` are omitted when equal to their defaults.
  */
 export function formatAddress(a: WorldAddress): string {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('formatAddress: address must be an object');
   }
   const ring = normaliseRingName(a.ring);
   if (ring === '') {
     throw new RangeError('formatAddress: invalid or empty ring name');
   }
-  let path = `/r/${encodeURIComponent(ring)}`;
+  const prefix = a.shared === true ? 'w' : 'r';
+  let path = `/${prefix}/${encodeURIComponent(ring)}`;
   const rawSector = typeof a.sector === 'string' ? a.sector.trim().toLowerCase() : undefined;
-  const sector = rawSector && SECTOR_TOKEN.test(rawSector) ? rawSector : undefined;
+  const sector =
+    rawSector && rawSector.length <= MAX_TOKEN_LENGTH && SECTOR_TOKEN.test(rawSector)
+      ? rawSector
+      : undefined;
   if (sector) {
     path += `/${sector}`;
     if (
@@ -272,6 +315,7 @@ export function formatAddress(a: WorldAddress): string {
   }
   if (
     Array.isArray(a.look) &&
+    a.look.length === 2 &&
     Number.isFinite(a.look[0]) &&
     Math.abs(a.look[0]) <= MAX_ABS &&
     Number.isFinite(a.look[1])
@@ -284,7 +328,10 @@ export function formatAddress(a: WorldAddress): string {
   }
   const gen = normaliseGen(a.gen);
   if (gen) q.push(`gen=${gen}`);
-  const o: RingOverrides = a.overrides && typeof a.overrides === 'object' ? a.overrides : {};
+  const o: RingOverrides =
+    a.overrides && typeof a.overrides === 'object' && !Array.isArray(a.overrides)
+      ? a.overrides
+      : {};
   const ringClass = className(o.ringClass ?? null);
   if (ringClass) q.push(`class=${ringClass}`);
   const radiusStr = formatPositiveOverride(o.radiusM, 3, 1000);
@@ -309,8 +356,52 @@ export function formatAddress(a: WorldAddress): string {
   }
   const starClass = className(o.starClass ?? null);
   if (starClass) q.push(`star=${starClass}`);
+  const ends = oneOf(RING_ENDS, o.ends ?? null);
+  if (ends && ends !== DEFAULT_RING_ENDS) q.push(`ends=${ends}`);
+  if (
+    typeof o.bands === 'number' &&
+    Number.isInteger(o.bands) &&
+    o.bands >= 2 &&
+    o.bands <= MAX_CYLINDER_BANDS &&
+    o.bands % 2 === 0
+  ) {
+    q.push(`bands=${o.bands}`);
+  }
   const flags = normaliseFlags(a.flags);
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 
   return q.length > 0 ? `${path}?${q.join('&')}` : path;
+}
+
+/** Returns `true` when `a` addresses a ring's canonical shared world (`/w/`). */
+export function isSharedAddress(a: WorldAddress | null | undefined): boolean {
+  return Boolean(a && typeof a === 'object' && !Array.isArray(a) && a.shared === true);
+}
+
+/** Returns a shallow copy of `a` addressing the ring's canonical shared world (`/w/`). */
+export function toSharedAddress(a: WorldAddress): WorldAddress {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
+    throw new RangeError('toSharedAddress: address must be an object');
+  }
+  return { ...a, shared: true };
+}
+
+/**
+ * Returns a shallow copy of `a` addressing the untouched generated ring (`/r/`),
+ * omitting `shared` so the object matches canonical `parseAddress('/r/...')` output.
+ */
+export function toUntouchedAddress(a: WorldAddress): WorldAddress {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
+    throw new RangeError('toUntouchedAddress: address must be an object');
+  }
+  const { shared: _shared, ...rest } = a;
+  return rest;
+}
+
+/** Switches an address between untouched (`/r/`) and shared-world (`/w/`) at the same spot. */
+export function toggleSharedAddress(a: WorldAddress): WorldAddress {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
+    throw new RangeError('toggleSharedAddress: address must be an object');
+  }
+  return a.shared === true ? toUntouchedAddress(a) : toSharedAddress(a);
 }

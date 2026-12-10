@@ -9,8 +9,11 @@ import {
   verifyAccessJwt,
 } from '../lib/access.ts';
 import { json, methodNotAllowed } from '../lib/body.ts';
+import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
+import { handleAdminWorldSummary } from './shared-directory.ts';
+import { handleAdminSharedEditsRollback } from './shared-edits.ts';
 import { handleAdminWorldRollback } from './world.ts';
 
 export const ADMIN_PREFIX = '/admin';
@@ -55,6 +58,24 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
     } catch (e) {
       res = json({ error: String(e) }, 500);
     }
+  } else if (pathname === `${API_PREFIX}/world/rollback-edits`) {
+    try {
+      res = await handleAdminSharedEditsRollback(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === `${API_PREFIX}/world/summary`) {
+    try {
+      res = await handleAdminWorldSummary(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
+  } else if (pathname === `${API_PREFIX}/activity`) {
+    try {
+      res = await handleAdminActivity(request, env);
+    } catch (e) {
+      res = json({ error: String(e) }, 500);
+    }
   } else if (pathname === API_PREFIX || pathname.startsWith(`${API_PREFIX}/`)) {
     try {
       res = await handleAdminApi(request, env);
@@ -65,9 +86,22 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       res = methodNotAllowed();
+    } else if (request.method === 'HEAD') {
+      res = new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     } else {
       res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
   } else {
@@ -75,5 +109,6 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   }
   res.headers.set('X-Robots-Tag', 'noindex');
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }

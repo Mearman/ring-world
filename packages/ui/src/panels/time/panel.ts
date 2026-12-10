@@ -3,18 +3,52 @@ import { collapsibleHeader, h, uid } from '../../dom.ts';
 import { formatDayClock, formatScale, scaleToSlider, sliderToScale } from '../../format.ts';
 import type { Panel, UiSpectacle } from '../../types.ts';
 
+/** Maximum number of spectacle jump buttons rendered in the Time panel. */
+export const MAX_TIME_SPECTACLES = 12;
+
+const MIN_SPEED_SLIDER = 0;
+const MAX_SPEED_SLIDER = 5;
+
 function sanitizeTimeScale(x: number): number {
   return Number.isFinite(x) && x > 0 ? x : 0;
 }
 
 function wrapDayFraction(f: number): number {
   if (!Number.isFinite(f)) return 0;
-  return ((f % 1) + 1) % 1;
+  const wrapped = ((f % 1) + 1) % 1;
+  return wrapped >= 1 || wrapped === 0 ? 0 : wrapped;
+}
+
+function filterValidSpectacles(items: readonly UiSpectacle[] | undefined): UiSpectacle[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const valid: UiSpectacle[] = [];
+  for (let i = 0; i < items.length && valid.length < MAX_TIME_SPECTACLES; i++) {
+    const item = items[i];
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.kind !== 'string' ||
+      item.kind.trim().length === 0 ||
+      typeof item.label !== 'string' ||
+      item.label.trim().length === 0
+    ) {
+      continue;
+    }
+    valid.push(item);
+  }
+  return valid;
 }
 
 export const TIME_STYLE_ID = 'aw-time-style';
 
 export const TIME_CSS = `
+.aw-panel.aw-p-time[hidden],
+html.aw-clean .aw-panel.aw-p-time,
+body.aw-clean .aw-panel.aw-p-time,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-time,
+.aw-ui.aw-clean .aw-panel.aw-p-time {
+  display: none;
+}
 .aw-p-time button:focus-visible,
 .aw-p-time input[type="range"]:focus-visible {
   outline: 2px solid #9be6ff;
@@ -25,22 +59,36 @@ export const TIME_CSS = `
   .aw-p-time *,
   .aw-p-time input[type="range"]::-webkit-slider-thumb,
   .aw-p-time input[type="range"]::-moz-range-thumb {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
-  .aw-p-time button {
+  .aw-panel.aw-p-time {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-p-time button,
+  .aw-p-time button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-time button[aria-pressed="true"] {
+  .aw-p-time button[aria-pressed="true"],
+  .aw-p-time button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-p-time button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-p-time .aw-value,
   .aw-p-time .aw-label {
@@ -96,8 +144,8 @@ function releaseStyle(doc: Document): void {
   styleUsersByDoc.set(doc, next);
 }
 
-function spectaclesKey(items: readonly UiSpectacle[] | undefined): string {
-  if (!items || items.length === 0) return '';
+function spectaclesKey(items: readonly UiSpectacle[]): string {
+  if (items.length === 0) return '';
   let out = '';
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
@@ -191,13 +239,15 @@ const panel: Panel = {
     const syncSpectacles = (items: readonly UiSpectacle[] | undefined) => {
       if (items === lastSpectaclesRef) return;
       lastSpectaclesRef = items;
-      const key = spectaclesKey(items);
+      const list = filterValidSpectacles(items);
+      const key = spectaclesKey(list);
       if (key === lastSpectaclesKey) return;
       lastSpectaclesKey = key;
-      const list = items && items.length > 0 ? items : [];
       if (list.length === 0) {
         spectacleGroup.hidden = true;
         spectacleGroup.style.display = 'none';
+        for (const extra of spectacleButtons) extra.hidden = true;
+        spectacleTargets.length = 0;
         return;
       }
       spectacleGroup.hidden = false;
@@ -314,8 +364,9 @@ const panel: Panel = {
       if (destroyed) return;
       const raw = Number(speed.value);
       if (!Number.isFinite(raw)) return;
+      const clamped = Math.min(MAX_SPEED_SLIDER, Math.max(MIN_SPEED_SLIDER, raw));
       lastSpeedVal = '';
-      setScale(sliderToScale(raw));
+      setScale(sliderToScale(clamped));
     });
     day.addEventListener('input', () => {
       if (destroyed) return;
@@ -340,7 +391,7 @@ const panel: Panel = {
           return;
         }
         if (all || changed.has('ring')) {
-          syncSpectacles(state.ring.spectacles);
+          syncSpectacles(state.ring?.spectacles);
         }
         let summaryDirty = all;
         const safeScale = sanitizeTimeScale(state.timeScale);
@@ -397,6 +448,19 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        if (
+          dragging &&
+          dragPointerId !== null &&
+          typeof dragging.hasPointerCapture === 'function'
+        ) {
+          try {
+            if (dragging.hasPointerCapture(dragPointerId)) {
+              dragging.releasePointerCapture(dragPointerId);
+            }
+          } catch {
+            // Ignore if the browser already released capture.
+          }
+        }
         dragging = null;
         dragPointerId = null;
         detachGlobal();

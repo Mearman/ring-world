@@ -30,6 +30,16 @@ const WEATHER_UNIFORM_BYTES = 32; // 2 * vec4
 const WEATHER_WIND_EPS_M = 200;
 const WEATHER_COV_EPS = 1e-4;
 
+// Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x04;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_TEX_COPY_SRC = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+const GPU_TEX_STORAGE =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.STORAGE_BINDING : 0x08;
+
 export const CLOUD_NOISE_BAKE_WGSL = /* wgsl */ `
 fn hash3u(p: vec3<u32>, seed: u32) -> vec3<f32> {
   var v = p * vec3<u32>(1664525u, 1013904223u, 374761393u) + vec3<u32>(seed * 668265263u);
@@ -462,6 +472,8 @@ export interface WeatherUpdateInput {
   coverage: number;
   /** 32-bit unsigned ring weather seed. */
   seed: number;
+  /** Optional expanded world span (metres) for high-altitude flying cloud horizon reach. */
+  weatherExtentM?: number;
 }
 
 interface SharedVolumeCache {
@@ -501,20 +513,14 @@ function acquireBakedVolumes(
       size: { width: shapeSize, height: shapeSize, depthOrArrayLayers: shapeSize },
       dimension: '3d',
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
+      usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
     });
     detail = device.createTexture({
       label: 'clouds detail 3d',
       size: { width: detailSize, height: detailSize, depthOrArrayLayers: detailSize },
       dimension: '3d',
       format: 'rgba8unorm',
-      usage:
-        GPUTextureUsage.STORAGE_BINDING |
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_SRC,
+      usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
     });
     const shapeView = shape.createView({ dimension: '3d' });
     const detailView = detail.createView({ dimension: '3d' });
@@ -528,7 +534,7 @@ function acquireBakedVolumes(
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: GPU_STAGE_COMPUTE,
           storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '3d' },
         },
       ],
@@ -623,6 +629,8 @@ export class CloudNoise {
   /** Last weather map centre relative to the current frame's camera, metres (s, u). */
   centreRelS = 0;
   centreRelU = 0;
+  /** Active weather map world span used by the last `updateWeather()` dispatch, metres. */
+  activeWeatherExtentM: number;
   /** Number of weather map compute dispatches issued since construction. */
   weatherUpdates = 0;
 
@@ -638,6 +646,7 @@ export class CloudNoise {
   #lastWindS = Number.NaN;
   #lastWindU = Number.NaN;
   #lastCov = Number.NaN;
+  #lastExtentM = Number.NaN;
   #lastSeed = -1;
   #destroyed = false;
 
@@ -654,6 +663,7 @@ export class CloudNoise {
       opts.weatherExtentM > 0
         ? opts.weatherExtentM
         : WEATHER_EXTENT_M;
+    this.activeWeatherExtentM = this.weatherExtentM;
 
     const volumes = acquireBakedVolumes(device, this.shapeSize, this.detailSize);
     let weatherTexture: GPUTexture | null = null;
@@ -668,10 +678,7 @@ export class CloudNoise {
         label: 'clouds weather 2d',
         size: { width: this.weatherSize, height: this.weatherSize },
         format: 'rgba8unorm',
-        usage:
-          GPUTextureUsage.STORAGE_BINDING |
-          GPUTextureUsage.TEXTURE_BINDING |
-          GPUTextureUsage.COPY_SRC,
+        usage: GPU_TEX_STORAGE | GPU_TEX_BINDING | GPU_TEX_COPY_SRC,
       });
       this.weatherTexture = weatherTexture;
       this.weatherView = weatherTexture.createView();
@@ -698,7 +705,7 @@ export class CloudNoise {
       weatherUniform = device.createBuffer({
         label: 'clouds weather uniforms',
         size: WEATHER_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#weatherUniform = weatherUniform;
       const module = device.createShaderModule({
@@ -708,10 +715,10 @@ export class CloudNoise {
       const layout = device.createBindGroupLayout({
         label: 'clouds weather layout',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: GPU_STAGE_COMPUTE,
             storageTexture: { access: 'write-only', format: 'rgba8unorm', viewDimension: '2d' },
           },
         ],
@@ -754,13 +761,20 @@ export class CloudNoise {
     const rawWindU = Number.isFinite(input.windOffsetUM) ? input.windOffsetUM : 0;
     const coverage = Number.isFinite(input.coverage) ? Math.min(Math.max(input.coverage, 0), 1) : 0;
 
-    const texelM = this.weatherExtentM / this.weatherSize;
+    const extentM =
+      input.weatherExtentM !== undefined &&
+      Number.isFinite(input.weatherExtentM) &&
+      input.weatherExtentM > 0
+        ? input.weatherExtentM
+        : this.weatherExtentM;
+    const texelM = extentM / this.weatherSize;
     const snapS = Math.round(camAbsSM / texelM);
     const snapU = Math.round(camUM / texelM);
     const centreAbsS = snapS * texelM;
     const centreAbsU = snapU * texelM;
     this.centreRelS = centreAbsS - camAbsSM;
     this.centreRelU = centreAbsU - camUM;
+    this.activeWeatherExtentM = extentM;
 
     const windS = wrapPeriod(rawWindS, WEATHER_PERIOD_M);
     const windU = wrapPeriod(rawWindU, WEATHER_PERIOD_M);
@@ -770,6 +784,7 @@ export class CloudNoise {
       seed !== this.#lastSeed ||
       snapS !== this.#lastSnapS ||
       snapU !== this.#lastSnapU ||
+      Math.abs(extentM - this.#lastExtentM) > 1 ||
       Math.abs(coverage - this.#lastCov) > WEATHER_COV_EPS ||
       Math.abs(windS - this.#lastWindS) >= WEATHER_WIND_EPS_M ||
       Math.abs(windU - this.#lastWindU) >= WEATHER_WIND_EPS_M;
@@ -780,9 +795,10 @@ export class CloudNoise {
     this.#lastWindS = windS;
     this.#lastWindU = windU;
     this.#lastCov = coverage;
+    this.#lastExtentM = extentM;
     this.#lastSeed = seed;
 
-    const half = this.weatherExtentM * 0.5;
+    const half = extentM * 0.5;
     const cornerModS = wrapPeriod(
       wrapPeriod(centreAbsS - half, WEATHER_PERIOD_M) + windS,
       WEATHER_PERIOD_M,
@@ -795,7 +811,7 @@ export class CloudNoise {
     const f32 = this.#weatherF32;
     f32[0] = cornerModS / WEATHER_PERIOD_M;
     f32[1] = cornerModU / WEATHER_PERIOD_M;
-    f32[2] = this.weatherExtentM / WEATHER_PERIOD_M;
+    f32[2] = extentM / WEATHER_PERIOD_M;
     f32[3] = coverage;
     this.#weatherU32[4] = seed;
     f32[5] = 1 / this.weatherSize;
