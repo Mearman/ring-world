@@ -27,8 +27,13 @@ describe('generator lineage', () => {
   });
 
   it('adds a derived entry as its ancestor entry with only the delta changed', () => {
-    const root = Object.freeze({ id: 'root-v1', label: 'Root', tier: 2 });
-    const map = Object.freeze({ 'root-v1': root });
+    interface Entry {
+      id: string;
+      label: string;
+      tier: number;
+    }
+    const root: Entry = Object.freeze({ id: 'root-v1', label: 'Root', tier: 2 });
+    const map: Readonly<Record<string, Entry>> = Object.freeze({ 'root-v1': root });
     const out = withDerived(map, 'id', { 'grandchild-v1': { label: 'Grand' } }, parents);
     expect(out['grandchild-v1']).toEqual({ id: 'grandchild-v1', label: 'Grand', tier: 2 });
     expect(out['root-v1']).toBe(root);
