@@ -1,0 +1,45 @@
+# Deploys the static game page to GitHub Pages (docs/ops/github-pages.md). Production stays on
+# Cloudflare; this is an additional, telemetry-free copy for forks and upstream. A repository
+# opts in by setting the Actions variable PAGES_DEPLOY to `true` and Pages source to GitHub
+# Actions, so a repository without Pages never gets a failing run.
+name: Pages
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    if: vars.PAGES_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: actions/configure-pages@v6
+      - run: node apps/web/dev/build-pages.ts
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: apps/web/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
