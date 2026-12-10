@@ -2,7 +2,13 @@
 // cooperating with `fly/system.ts` (order 100) for walk <-> fly mode switching.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import {
+  effectiveSpinGravityG,
+  type Ground,
+  INPUT_BUTTONS,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
@@ -27,6 +33,7 @@ import {
   JUMP_VELOCITY_MPS,
   RUN_SPEED_MPS,
   resetCapsule,
+  type SpinFrame,
   stepCapsule,
   WALK_SPEED_MPS,
   wrapPlayerDeltaS,
@@ -314,6 +321,20 @@ const scratchFeelStep: TraversalFeelStepOut = {
   gravityMultiplier: 1,
   stepHeightM: 0,
 };
+const scratchSpin: { radiusM: number; omegaRadS: number } = { radiusM: 1, omegaRadS: 0 };
+
+/** Keeps the capsule's feet at least `SPIN_AXIS_CLEARANCE_M` from the rotation axis, where a weightless player would otherwise coast out of the habitat. */
+function keepClearOfSpinAxis(capsule: CapsuleState, radiusM: number, circumferenceM: number): void {
+  if (!Number.isFinite(radiusM) || radiusM <= SPIN_AXIS_CLEARANCE_M) return;
+  const foot = getFootPos(capsule, circumferenceM, scratchAxisFoot);
+  const maxH = Math.max(2, radiusM - SPIN_AXIS_CLEARANCE_M);
+  if (foot.h > maxH) {
+    capsule.localH -= foot.h - maxH;
+    if (capsule.velH > 0) capsule.velH = 0;
+  }
+}
+const SPIN_AXIS_CLEARANCE_M = 2;
+const scratchAxisFoot: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 function resetRuntimeOnRingDetach(world: World): void {
   if (!isWorldObject(world)) return;
@@ -456,7 +477,23 @@ export const system: System = {
 
     const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
     const jumpHeld = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
-    const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+    const gravityG =
+      Number.isFinite(world.spin.gravityG) && world.spin.gravityG >= 0 ? world.spin.gravityG : 1;
+    let spinFrame: SpinFrame | undefined;
+    // The rotating frame is applied only once the player has changed the spin: at the ring's own
+    // spin the existing ring and cylinder physics already hold, so this keeps that behaviour exact.
+    if (
+      world.spin.spinMps !== world.spin.nominalSpinMps &&
+      Number.isFinite(ring.radiusM) &&
+      ring.radiusM > 0
+    ) {
+      scratchSpin.radiusM = ring.radiusM;
+      scratchSpin.omegaRadS =
+        Number.isFinite(world.spin.omegaRadS) && world.spin.omegaRadS >= 0
+          ? world.spin.omegaRadS
+          : 0;
+      spinFrame = scratchSpin;
+    }
     const reducedMotion = feelEnabled ? isTraversalFeelReducedMotion(world) : false;
     let effectiveJumpPressed = jumpPressed;
     let jumpVelocityMps = JUMP_VELOCITY_MPS;
@@ -506,8 +543,9 @@ export const system: System = {
       }
       let stepGravityG = gravityG * feelGravityMult;
       let stepMoveS = wm.moveS;
-      if (isClosedCylinderPhysics(ring)) {
-        // Closed O'Neill cylinder interior physics (#2219): altitude-tapered gravity toward 0g at
+      if (spinFrame === undefined && isClosedCylinderPhysics(ring)) {
+        // Closed O'Neill cylinder interior physics (#2219), replaced by the exact rotating frame
+        // in `stepCapsule` once the spin is changed: altitude-tapered gravity toward 0g at
         // the central axis + comfort-scaled Coriolis deflection (spinwardSpeedMps = 0 to avoid
         // double-counting coriolisAcceleration().ah). Strictly skipped on open rings.
         const footH = rt.capsule.origin.h + rt.capsule.localH;
@@ -547,8 +585,10 @@ export const system: System = {
         dtS,
         jumpVelocityMps,
         feelStepHeightM,
+        spinFrame,
       );
       if (rt.capsule.grounded) rt.coriolisDriftS = 0;
+      if (spinFrame !== undefined) keepClearOfSpinAxis(rt.capsule, ring.radiusM, C);
       if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
         const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
         applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);
@@ -606,5 +646,9 @@ export const system: System = {
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;
     rt.lastMode = 'walk';
+    world.spin.effectiveG =
+      Number.isFinite(ring.radiusM) && ring.radiusM > 0
+        ? effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, scratchFoot.h, rt.capsule.velS)
+        : gravityG;
   },
 };
