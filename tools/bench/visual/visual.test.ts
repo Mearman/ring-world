@@ -454,7 +454,10 @@ describe('visual suite timeout derives from the work', () => {
     // Software runs two scenes at a time: 7 scenes take 4 rounds.
     expect(visualSuiteTimeoutMs('software', 7)).toBe(4 * perSceneMs);
     expect(visualSuiteTimeoutMs('software', 7, 7)).toBe(perSceneMs);
-    expect(visualSuiteTimeoutMs('hardware', 2)).toBeLessThan(visualSuiteTimeoutMs('software', 2));
+    // Hardware captures one scene at a time, so two scenes take two rounds against software's one.
+    expect(visualSuiteTimeoutMs('hardware', 2)).toBeGreaterThan(
+      visualSuiteTimeoutMs('software', 2),
+    );
     expect(visualSuiteTimeoutMs('software', 0)).toBe(perSceneMs);
   });
 });

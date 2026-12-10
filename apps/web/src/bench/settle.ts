@@ -32,12 +32,19 @@ export const SOFTWARE_UPLOADED_FLOOR = 112;
  * streamer is churning rather than converging, and the wait gives up whatever the clock says.
  */
 export const SHOT_SETTLE_MAX_UPLOADS = 4 * SOFTWARE_UPLOADED_FLOOR;
+/**
+ * Stall bound, counted in work: this many consecutive render flushes with no tile uploaded means
+ * streaming has stopped. Counting flushes (not seconds) keeps a CPU-starved runner, which flushes
+ * rarely, from being judged stalled while it is still converging.
+ */
+export const SHOT_SETTLE_STALL_FLUSHES = 8;
 
 export interface ShotSettleOptions {
   readonly fullSettle: boolean;
   readonly baseTimeoutMs?: number;
   readonly progressGraceMs?: number;
   readonly maxTotalUploads?: number;
+  readonly stallFlushes?: number;
   readonly softwareUploadedFloor?: number;
 }
 
@@ -123,6 +130,7 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
   );
   const progressGraceMs = positiveOr(safeOpts.progressGraceMs, SHOT_SETTLE_PROGRESS_GRACE_MS);
   const maxTotalUploads = positiveOr(safeOpts.maxTotalUploads, SHOT_SETTLE_MAX_UPLOADS);
+  const stallFlushes = positiveOr(safeOpts.stallFlushes, SHOT_SETTLE_STALL_FLUSHES);
   const softwareUploadedFloor = positiveOr(safeOpts.softwareUploadedFloor, SOFTWARE_UPLOADED_FLOOR);
 
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
@@ -135,6 +143,8 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
   let lastUploaded = 0;
   let flushes = 0;
   let lastProgressMs: number | null = null;
+  let lastFlushMs: number | null = null;
+  let flushesSinceProgress = 0;
 
   return {
     setAdapter(next: BenchAdapterInfo): void {
@@ -183,8 +193,12 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
       lastQueued = queued;
       lastUploaded = uploaded;
       totalUploaded += uploaded;
-      if (uploaded > 0 && Number.isFinite(nowMs)) {
-        lastProgressMs = nowMs;
+      if (Number.isFinite(nowMs)) lastFlushMs = nowMs;
+      if (uploaded > 0) {
+        flushesSinceProgress = 0;
+        if (Number.isFinite(nowMs)) lastProgressMs = nowMs;
+      } else {
+        flushesSinceProgress++;
       }
 
       const softwareReady =
@@ -209,14 +223,18 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
       const safeStart = Number.isFinite(waitStartMs) ? waitStartMs : 0;
       const safeNow = Number.isFinite(nowMs) ? nowMs : safeStart;
       const elapsedMs = Math.max(0, safeNow - safeStart);
+      // Keep waiting while the renderer is alive (it flushed within the base window) and streaming
+      // is making progress: fewer than `stallFlushes` flushes since the last upload, and not so
+      // many uploads that the streamer is churning instead of converging.
+      const alive = lastFlushMs !== null && safeNow - lastFlushMs < baseTimeoutMs;
       if (
+        alive &&
         lastProgressMs !== null &&
         totalUploaded > 0 &&
         totalUploaded <= maxTotalUploads &&
-        safeNow - lastProgressMs < progressGraceMs
+        flushesSinceProgress < stallFlushes
       ) {
-        const graceRemainingMs = progressGraceMs - (safeNow - lastProgressMs);
-        return { timedOut: false, retryInMs: Math.max(1, Math.ceil(graceRemainingMs)) };
+        return { timedOut: false, retryInMs: progressGraceMs };
       }
       const reportedMs = Math.max(baseTimeoutMs, Math.round(elapsedMs));
       return {
