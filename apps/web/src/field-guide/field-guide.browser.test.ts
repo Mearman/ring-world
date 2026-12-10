@@ -107,7 +107,7 @@ describe('field-guide (Chromium)', () => {
       expect(herePanel?.hidden).toBe(false);
       expect(biomesPanel?.hidden).toBe(true);
 
-      // Switch to Biomes tab -> shows active generator ecology, all 26 profiles & searchbox
+      // Switch to Biomes tab -> shows active generator ecology, all 27 profiles & searchbox
       biomesTab?.click();
       expect(ctrl.getTab()).toBe('biomes');
       expect(biomesTab?.getAttribute('aria-selected')).toBe('true');
@@ -139,7 +139,7 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeClear?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('1 of 26 matching');
+      expect(biomeCount?.textContent).toBe('1 of 27 matching');
       expect(
         [...(biomesPanel?.querySelectorAll<HTMLElement>('[data-biome-id]') ?? [])].map((n) =>
           n.getAttribute('data-biome-id'),
@@ -151,7 +151,7 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeEmpty?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('0 of 26 matching');
+      expect(biomeCount?.textContent).toBe('0 of 27 matching');
 
       biomeClear?.click();
       expect(biomeSearch?.value).toBe('');
