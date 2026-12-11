@@ -5,7 +5,11 @@
 import {
   type AxialLine,
   axialLineIrradiance,
+  createLightSample,
+  cylinderSourcesLightInto,
+  cylinderSourcesUniforms,
   cylinderSourcesWgsl,
+  lightWgsl,
   type SunThroughWindows,
   sunThroughWindowsIrradiance,
   windowMirrorState,
@@ -187,7 +191,9 @@ describe('cylinderSourcesWgsl (WebGPU)', () => {
   });
 });
 
+// The sky shaders get cylinderSourcesWgsl through SKY_LIGHT_WGSL (lightWgsl); the kernel includes it directly.
 const PACKED_KERNEL = /* wgsl */ `
+${cylinderSourcesWgsl}
 ${CYLINDER_SOURCES_SKY_WGSL}
 
 struct Packed {
@@ -219,15 +225,17 @@ async function runPackedKernel(
   device: GPUDevice,
   packed: Float32Array,
   sNorms: readonly number[],
+  code = PACKED_KERNEL,
+  rowsPerSample = 2,
 ): Promise<Float32Array> {
   const input = new Float32Array(sNorms.length * 4);
   sNorms.forEach((s, i) => {
     input[i * 4] = s;
   });
-  const outBytes = input.byteLength * 2;
+  const outBytes = input.byteLength * rowsPerSample;
   const module = device.createShaderModule({
     label: 'cylinder-sources-packed',
-    code: PACKED_KERNEL,
+    code,
   });
   const info = await module.getCompilationInfo();
   expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
@@ -332,5 +340,64 @@ describe('packed cylinder sources in the sky passes (WebGPU)', () => {
       });
     }
     expect(edgeSamples).toBeGreaterThan(0);
+  });
+});
+
+// The shared frame light block of kind LIGHT_KIND_CYLINDER_SOURCES, read the way every lit shader
+// reads frame.light: lightSampleAtVec4x4 on the four rows of cylinderSourcesUniforms.
+const FRAME_BLOCK_KERNEL = /* wgsl */ `
+${lightWgsl}
+
+struct Block {
+  l0: vec4<f32>,
+  l1: vec4<f32>,
+  l2: vec4<f32>,
+  l3: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> b: Block;
+// Rows of (sNorm, 0, 0, 0).
+@group(0) @binding(1) var<storage, read> samples: array<vec4<f32>>;
+// One row per sample: (sunDir.x, sunDir.z, sunVisible, skyLight).
+@group(0) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x >= arrayLength(&samples)) {
+    return;
+  }
+  let l = lightSampleAtVec4x4(b.l0, b.l1, b.l2, b.l3, samples[id.x].x, 0.0);
+  results[id.x] = vec4<f32>(l.sunDirLocal.x, l.sunDirLocal.z, l.sunVisible, l.skyLight);
+}
+`;
+
+describe('the frame light block of a closed cylinder (WebGPU)', () => {
+  it('lightSampleAtVec4x4 on cylinderSourcesUniforms matches cylinderSourcesLightInto: windows, lamp, both', async (t) => {
+    const device = await requestTestDevice();
+    if (!device) return t.skip();
+    const sNorms: number[] = [];
+    for (let i = 0; i < 2 * THETA_STEPS; i++) sNorms.push((i + 0.5) / (2 * THETA_STEPS));
+    const cpu = createLightSample();
+    let lit = 0;
+    let dark = 0;
+    for (const sources of [[windows], [lamp], [windows, lamp]]) {
+      for (const f of [0.05, 0.27, 0.33, 0.45, 0.5, 0.58, 0.69, 0.74, 0.9]) {
+        const timeS = (23 + f) * DAY_S;
+        const block = new Float32Array(16);
+        expect(cylinderSourcesUniforms(sources, RADIUS_M, timeS, block)).toBe(0);
+        const gpu = await runPackedKernel(device, block, sNorms, FRAME_BLOCK_KERNEL, 1);
+        sNorms.forEach((sNorm, i) => {
+          cylinderSourcesLightInto(sources, RADIUS_M, sNorm, timeS, cpu);
+          expect(Math.abs((gpu[i * 4] ?? 0) - cpu.sunDirLocal[0])).toBeLessThan(UNIT_TOLERANCE);
+          expect(Math.abs((gpu[i * 4 + 1] ?? 0) - cpu.sunDirLocal[2])).toBeLessThan(UNIT_TOLERANCE);
+          expect(Math.abs((gpu[i * 4 + 2] ?? 0) - cpu.sunVisible)).toBeLessThan(UNIT_TOLERANCE);
+          expect(Math.abs((gpu[i * 4 + 3] ?? 0) - cpu.skyLight)).toBeLessThan(UNIT_TOLERANCE);
+          if (cpu.sunVisible > 0.5) lit++;
+          if (cpu.sunVisible === 0) dark++;
+        });
+      }
+    }
+    expect(lit).toBeGreaterThan(0);
+    expect(dark).toBeGreaterThan(0);
   });
 });

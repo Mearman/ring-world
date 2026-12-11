@@ -21,15 +21,33 @@ export {
   inspectArtificialAxisRay,
   sampleArtificialLightMirror,
 } from './artificial/index.ts';
-export { LIGHT_KIND_ARTIFICIAL, LIGHT_KIND_ORBITAL, LIGHT_KIND_SQUARES } from './constants.ts';
+export {
+  LIGHT_KIND_ARTIFICIAL,
+  LIGHT_KIND_CYLINDER_SOURCES,
+  LIGHT_KIND_ORBITAL,
+  LIGHT_KIND_SQUARES,
+} from './constants.ts';
 export {
   type AxialLine,
   axialLineIrradiance,
+  CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_SKY_NIGHT_FLOOR,
+  CYLINDER_SOURCE_ROW_FLOATS,
   type CylinderLightSource,
   cylinderSourcesIrradiance,
+  cylinderSourcesLightInto,
+  cylinderSourcesUniforms,
+  MAX_CYLINDER_LAMP_SOURCES,
+  MAX_CYLINDER_WINDOW_SOURCES,
+  packCylinderSourceRows,
   type SunThroughWindows,
+  sampleCylinderSourcesBlock,
   sunThroughWindowsIrradiance,
+  WINDOW_STRIP_EDGE_FRACTION,
+  type WindowMirrorState,
+  windowBeamCoverage,
   windowMirrorState,
+  windowMirrorStateInto,
 } from './cylinder-sources/index.ts';
 export {
   createLightSample,

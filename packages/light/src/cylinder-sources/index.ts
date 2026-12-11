@@ -3,5 +3,20 @@ export {
   axialLineIrradiance,
   cylinderSourcesIrradiance,
   sunThroughWindowsIrradiance,
+  WINDOW_STRIP_EDGE_FRACTION,
+  type WindowMirrorState,
+  windowBeamCoverage,
   windowMirrorState,
+  windowMirrorStateInto,
 } from './cylinder-sources.ts';
+export {
+  CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_SKY_NIGHT_FLOOR,
+  CYLINDER_SOURCE_ROW_FLOATS,
+  cylinderSourcesLightInto,
+  cylinderSourcesUniforms,
+  MAX_CYLINDER_LAMP_SOURCES,
+  MAX_CYLINDER_WINDOW_SOURCES,
+  packCylinderSourceRows,
+  sampleCylinderSourcesBlock,
+} from './frame-light.ts';

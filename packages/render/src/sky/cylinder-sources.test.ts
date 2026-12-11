@@ -17,6 +17,7 @@ import {
   packCylinderSourceUniforms,
   reportCylinderSourcesOverCap,
 } from './cylinder-sources.ts';
+import { SKY_LIGHT_WGSL } from './light-compat.ts';
 import { buildOneillCylinderRingSpec, ONEILL_CYLINDER_PRESETS } from './oneill.ts';
 import { skyPresetById, withLightKind } from './presets.ts';
 
@@ -187,7 +188,10 @@ describe('cylinderSkyLightAt', () => {
 
 describe('CYLINDER_SOURCES_SKY_WGSL', () => {
   it('carries the model mirror and keeps rows as separate vec4 parameters (Metal 3 safe)', () => {
-    expect(CYLINDER_SOURCES_SKY_WGSL).toContain('fn sunThroughWindowsIrradianceWgsl(');
+    // The model mirror arrives through SKY_LIGHT_WGSL (lightWgsl), which every sky shader includes first.
+    expect(SKY_LIGHT_WGSL).toContain('fn sunThroughWindowsIrradianceWgsl(');
+    expect(SKY_LIGHT_WGSL).toContain('fn cylSourcesLight(');
+    expect(CYLINDER_SOURCES_SKY_WGSL).not.toContain('fn sunThroughWindowsIrradianceWgsl(');
     expect(CYLINDER_SOURCES_SKY_WGSL).toContain('fn cylSkySurfaceLight(');
     expect(CYLINDER_SOURCES_SKY_WGSL).toContain('fn cylLampTube(');
     expect(CYLINDER_SOURCES_SKY_WGSL).not.toMatch(/array<vec4<f32>,\s*\d+>/);

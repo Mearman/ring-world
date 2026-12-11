@@ -668,7 +668,11 @@ export class HifiSkyPass implements RenderPass {
     } else {
       coneEdge = 0.08;
       const art = ring.light.kind === 'artificial' ? ring.light.artificial : null;
-      const phase = art ? (((timeS / Math.max(1, art.dayLengthS) + art.phase) % 1) + 1) % 1 : 0.5;
+      // `ArtificialLight.phase` is in radians: the day fraction of `@arcward/light` (`safeDayFrac`),
+      // which the M1 sky reads from the light block, so both passes draw the source on one clock.
+      const phase = art
+        ? floorMod(timeS / Math.max(1, art.dayLengthS) + art.phase / (2 * Math.PI), 1)
+        : 0.5;
       const dDist = Math.abs(phase - 0.5);
       sAuxX = clamp(art?.condition ?? 1, 0, 1);
       sAuxW = smoothstep(0.14, 0.32, dDist);

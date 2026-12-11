@@ -979,8 +979,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         glare = gTint * gAmt;
       }
     }
-  } else {
-    // Scheme C: Artificial light (frame constants hoisted to uniforms).
+  } else if (SKY_CYL_SOURCES == 0u || sky.cylLamp.x <= 0.0) {
+    // Scheme C: Artificial light (frame constants hoisted to uniforms). Skipped for a closed
+    // cylinder lit by its own axial lamp: the lamp line (section 5b) is its light source, so the
+    // scheme's hoop or track sun would be a second one; sunCos and glare keep their zero start.
     let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
     let light1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
     let light2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);
@@ -1016,9 +1018,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let tube = cylLampTube(dir, rc, u0OverR, halfWOverR, tEnd, pixAng);
     if (tube.x > 0.001 || tube.y > 1e-4) {
       let level = cylLampLevel(sky.cylLamp, sky.cylClock);
-      let emitTint = mix(starCol, vec3<f32>(1.0, 0.52, 0.18), warmth * 0.5);
+      let emitTint = mix(CYL_LAMP_RGB, vec3<f32>(1.0, 0.52, 0.18), warmth * 0.5);
       let housing = vec3<f32>(0.014, 0.017, 0.022);
-      let lit = mix(emitTint, vec3<f32>(1.0, 0.99, 0.97), 0.45 * level) * (35.0 * level);
+      let lit = emitTint * (35.0 * level);
       let tubeCol = mix(housing, lit, smoothstep(0.01, 0.12, level));
       col = mix(col, vec3<hf>(sanitizeSkyF16Rgb(tubeCol, 1024.0)), hf(tube.x * (1.0 - surfaceCov * 0.18)));
       glare += vec3<hf>(sanitizeSkyF16Rgb(emitTint * (tube.y * level), 1024.0));

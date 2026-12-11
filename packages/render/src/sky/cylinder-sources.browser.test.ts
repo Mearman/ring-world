@@ -8,7 +8,7 @@ import { captureFrame, FakeView } from '../frame/testing.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from './cylinder-sources.ts';
 import { buildOneillCylinderRingSpec } from './oneill.ts';
 import { createSkyPass, flag as skyFlag } from './pass.ts';
-import { skyPresetById } from './presets.ts';
+import { skyPresetById, withLightKind } from './presets.ts';
 
 const W = 96;
 const H = 54;
@@ -108,6 +108,37 @@ const banded = buildOneillCylinderRingSpec(base, 'island-three-banded');
 const threeStrip = buildOneillCylinderRingSpec(base, 'rama');
 // Land strip 0 of the banded preset (sNorm = 1/12), looking along +u and up at the far strips.
 const bandedPose = { s: banded.circumferenceM / 12, h: 1_400, pitch: 0.9 };
+// A lamp-lit cylinder on an axis-line base ring, and the same ring with the scheme's clock half a day
+// out from the lamp's (phase in radians), so at the lamp's night the scheme's hoop would be at full.
+const axisBase = withLightKind(base, 'artificial', { kind: 'axis-line', condition: 1 });
+// Airless, so the hifi pass's scheme-lit sky-view LUT (outside this task) does not veil the axis.
+const hoopRing = buildOneillCylinderRingSpec(
+  { ...axisBase, atmosphere: { ...axisBase.atmosphere, density: 0, haze: 0 } },
+  'island-three',
+);
+const hoopShifted: RingSpec =
+  hoopRing.light.kind === 'artificial'
+    ? {
+        ...hoopRing,
+        light: {
+          kind: 'artificial',
+          artificial: {
+            ...hoopRing.light.artificial,
+            phase: hoopRing.light.artificial.phase + Math.PI,
+          },
+        },
+      }
+    : hoopRing;
+const hoopPose = { s: 0, h: 600, pitch: 0.9 };
+
+function brightPixels(rgba: Uint8Array, luma: number): number {
+  let n = 0;
+  for (let i = 0; i < rgba.length; i += 4) {
+    const l = 0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0);
+    if (l >= luma) n++;
+  }
+  return n;
+}
 const threeStripPose = { s: 0, h: 600, pitch: 0.9 };
 
 for (const kind of ['sky', 'hifi'] as const) {
@@ -158,6 +189,29 @@ for (const kind of ['sky', 'hifi'] as const) {
       // A lamp-only list has no strip loop, so the tiers draw the same frame; quality may still change other settings of the pass, so allow a small tolerance.
       const laptopNoon = await frameAt(laptop, noon, threeStripPose);
       expect(Math.abs(meanLuma(laptopNoon) - meanLuma(heroNoon))).toBeLessThan(6);
+    });
+
+    it('draws no scheme hoop beside the lamp on an axis-line base ring', async (t) => {
+      if (!(await hasWebGpu())) return t.skip();
+      expect(hoopShifted).not.toBe(hoopRing);
+      const lampNight = timeAtSourceFraction(hoopRing, 0);
+      // Flag off, the shifted scheme's hoop is lit at the lamp's night: the pose sees it.
+      const off = await makeRenderer(kind, hoopShifted, false, 'high');
+      expect(brightPixels(await frameAt(off, lampNight, hoopPose), 120)).toBeGreaterThan(20);
+      // Flag on, only the (dark) lamp is drawn on the axis: the frame does not depend on the
+      // scheme's own clock, so the hoop at full and the hoop dark give the same pixels.
+      const shifted = await frameAt(
+        await makeRenderer(kind, hoopShifted, true, 'high'),
+        lampNight,
+        hoopPose,
+      );
+      const aligned = await frameAt(
+        await makeRenderer(kind, hoopRing, true, 'high'),
+        lampNight,
+        hoopPose,
+      );
+      expect(diffFraction(shifted, aligned, 0)).toBe(0);
+      expect(brightPixels(shifted, 120)).toBe(0);
     });
   });
 }

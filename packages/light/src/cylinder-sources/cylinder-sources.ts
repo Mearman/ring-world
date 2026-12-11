@@ -23,21 +23,71 @@ function angleDelta(a: number, b: number): number {
   return d > Math.PI ? d - TWO_PI : d;
 }
 
+/** Mirror state of a window source: the beam tilt in radians and how open the mirror is, in [0, 1]. */
+export interface WindowMirrorState {
+  tiltRad: number;
+  open: number;
+}
+
 /**
- * Mirror state of a window source at `timeS`: the beam tilt in radians (negative before noon,
- * positive after) and how open the mirror is, 0 at night and 1 through the day. Tilt swings
- * linearly from `-maxTiltRad` at the start of the lit half to `+maxTiltRad` at its end.
+ * Writes the mirror state of a window source at `timeS` into `out` and returns it, allocating
+ * nothing: the beam tilt in radians (negative before noon, positive after) and how open the mirror
+ * is, 0 at night and 1 through the day. Tilt swings linearly from `-maxTiltRad` at the start of the
+ * lit half to `+maxTiltRad` at its end.
  */
-export function windowMirrorState(
+export function windowMirrorStateInto(
   src: SunThroughWindows,
   timeS: number,
-): { tiltRad: number; open: number } {
+  out: WindowMirrorState,
+): WindowMirrorState {
   const f = dayFraction(timeS, src.dayLengthS, src.phase);
-  if (f <= DAY_START || f >= DAY_END) return { tiltRad: 0, open: 0 };
+  if (f <= DAY_START || f >= DAY_END) {
+    out.tiltRad = 0;
+    out.open = 0;
+    return out;
+  }
   const u = (f - DAY_START) / (DAY_END - DAY_START);
-  const open = smoothstep(0, DAWN_FRACTION, u) * smoothstep(0, DAWN_FRACTION, 1 - u);
-  return { tiltRad: (2 * u - 1) * src.maxTiltRad, open };
+  out.open = smoothstep(0, DAWN_FRACTION, u) * smoothstep(0, DAWN_FRACTION, 1 - u);
+  out.tiltRad = (2 * u - 1) * src.maxTiltRad;
+  return out;
 }
+
+/** `windowMirrorStateInto` into a new object; hot paths call `windowMirrorStateInto` with a scratch. */
+export function windowMirrorState(src: SunThroughWindows, timeS: number): WindowMirrorState {
+  return windowMirrorStateInto(src, timeS, { tiltRad: 0, open: 0 });
+}
+
+/** Fraction of a strip arc over which a landing patch fades in and out at each edge. */
+export const WINDOW_STRIP_EDGE_FRACTION = 0.05;
+
+/**
+ * How much of the floor at `thetaRad` lies in a landing patch, times how open the mirrors are, in
+ * [0, 1]: the visibility of the beam from that point, before the `cos(tilt)` of oblique incidence.
+ * Landing patches never overlap (each spans `1.1` strip arcs with its edge fades and they are two
+ * strip arcs apart), so the sum over windows is at most 1.
+ */
+export function windowBeamCoverage(
+  src: SunThroughWindows,
+  state: WindowMirrorState,
+  thetaRad: number,
+): number {
+  if (state.open === 0) return 0;
+  const stripArc = TWO_PI / src.bands;
+  const half = stripArc / 2;
+  const edge = stripArc * WINDOW_STRIP_EDGE_FRACTION;
+  let sum = 0;
+  for (let j = 1; j < src.bands; j += 2) {
+    const centre = (j + 0.5) * stripArc;
+    const landing = centre + Math.PI - 2 * state.tiltRad;
+    const off = Math.abs(angleDelta(thetaRad, landing));
+    sum += 1 - smoothstep(half - edge, half + edge, off);
+  }
+  return sum * state.open;
+}
+
+// Scratch for `sunThroughWindowsIrradiance`: the model runs synchronously, so one module-level
+// state is never observed by two calls at once.
+const scratchState: WindowMirrorState = { tiltRad: 0, open: 0 };
 
 /**
  * Irradiance on the floor at angle `thetaRad` around the axis from the star through the windows,
@@ -54,19 +104,8 @@ export function sunThroughWindowsIrradiance(
   thetaRad: number,
   timeS: number,
 ): number {
-  const { tiltRad, open } = windowMirrorState(src, timeS);
-  if (open === 0) return 0;
-  const stripArc = TWO_PI / src.bands;
-  const half = stripArc / 2;
-  const edge = stripArc * 0.05;
-  let sum = 0;
-  for (let j = 1; j < src.bands; j += 2) {
-    const centre = (j + 0.5) * stripArc;
-    const landing = centre + Math.PI - 2 * tiltRad;
-    const off = Math.abs(angleDelta(thetaRad, landing));
-    sum += 1 - smoothstep(half - edge, half + edge, off);
-  }
-  return sum * dcos(tiltRad) * open;
+  const state = windowMirrorStateInto(src, timeS, scratchState);
+  return windowBeamCoverage(src, state, thetaRad) * dcos(state.tiltRad);
 }
 
 /**

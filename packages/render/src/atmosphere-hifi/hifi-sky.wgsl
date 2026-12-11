@@ -581,7 +581,9 @@ fn hskyEvalStar(
       gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     }
     glare = mix(starCol, fvec3(1.0, 0.58, 0.28), ff16(lowWarm * 0.55)) * ff16(min(gAmt, 4.0));
-  } else {
+  } else if (HSKY_CYL_SOURCES == 0u || sky.cylLamp.x <= 0.0) {
+    // Scheme C's own source (hoop or track sun). Skipped for a closed cylinder lit by its own axial
+    // lamp, whose line is drawn after this as its light source; col and glare keep their values.
     let useFrameLight = frame.light[0].y > 0.0;
     let l1 = select(sky.fallback1, frame.light[1], useFrameLight);
     let l2 = select(sky.fallback2, frame.light[2], useFrameLight);
@@ -934,10 +936,9 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
     let tube = cylLampTube(dir, rc, sky.band.w, halfWOverR, tEnd, pixAng);
     if (tube.x > 0.001 || tube.y > 1e-4) {
       let level = cylLampLevel(sky.cylLamp, sky.cylClock);
-      let starPeak = max(max(sky.starInfo.x, sky.starInfo.y), max(sky.starInfo.z, 1e-4));
-      let emitTint = mix(sky.starInfo.xyz / starPeak, vec3<f32>(1.0, 0.52, 0.18), sky.localMeta.y * 0.5);
+      let emitTint = mix(CYL_LAMP_RGB, vec3<f32>(1.0, 0.52, 0.18), sky.localMeta.y * 0.5);
       let housing = vec3<f32>(0.014, 0.017, 0.022);
-      let lit = mix(emitTint, vec3<f32>(1.0, 0.99, 0.97), 0.45 * level) * (35.0 * level);
+      let lit = emitTint * (35.0 * level);
       col = mix(col, mix(housing, lit, smoothstep(0.01, 0.12, level)), tube.x * (1.0 - surfaceCov * 0.18));
       col += emitTint * (tube.y * level);
     }
