@@ -1,6 +1,7 @@
-// Node tests for a closed cylinder's sources as the shared frame light: the per-point LightSample against the source model on a grid, the window beam direction against the chord geometry computed independently, night, the packed light block read back through the WGSL twin, and that the scheme functions (`lightAtInto`, `lightUniforms`) ignore `lightSources` entirely.
+// Node tests for a closed cylinder's sources as the shared frame light: the per-point LightSample against the source model on a grid, the window beam direction against the chord geometry computed independently, night, the packed light block read back through the WGSL twin, that the scheme functions (`lightAtInto`, `lightUniforms`) ignore `lightSources` entirely, and the selection between the two (`frameLightAtInto`, `frameDayFractionAt`).
 import {
   type AxialLine,
+  floorMod,
   LIGHT_BLOCK_FLOATS,
   type RingSpec,
   type SunThroughWindows,
@@ -12,8 +13,13 @@ import {
   CYLINDER_LAMP_DAYLIGHT_W_M2,
   CYLINDER_SKY_NIGHT_FLOOR,
   createLightSample,
+  cylinderSourceDayFraction,
   cylinderSourcesLightInto,
   cylinderSourcesUniforms,
+  dayFractionAt,
+  frameDayFractionAt,
+  frameLightAtInto,
+  hasCylinderLightSources,
   LIGHT_KIND_CYLINDER_SOURCES,
   lightAtInto,
   lightUniforms,
@@ -211,5 +217,64 @@ describe('the scheme functions with light sources on the spec', () => {
         expect(sb).toEqual(sa);
       }
     }
+  });
+});
+
+describe('the frame light selection', () => {
+  const open = ringSpecFromName('amber-hollow', {}).spec;
+  const closed: RingSpec = { ...open, ends: 'caps', lightSources: [lamp, windows] };
+
+  it('selects the sources only on a closed cylinder that lists them', () => {
+    expect(hasCylinderLightSources(closed)).toBe(true);
+    expect(hasCylinderLightSources({ ...closed, lightSources: [] })).toBe(false);
+    expect(hasCylinderLightSources({ ...closed, lightSources: undefined })).toBe(false);
+    expect(hasCylinderLightSources({ ...open, lightSources: [lamp] })).toBe(false);
+  });
+
+  it('frameLightAtInto is the sources with the flag on a closed cylinder, the scheme otherwise', () => {
+    const got = createLightSample();
+    const want = createLightSample();
+    for (const { sNorm, timeS } of grid()) {
+      // Three turns on: the selection wraps the position onto the circumference.
+      const absS = (sNorm + 3) * closed.circumferenceM;
+      const wrapped = floorMod(absS, closed.circumferenceM) / closed.circumferenceM;
+      expect(wrapped).toBeCloseTo(sNorm, 9);
+      frameLightAtInto(closed, absS, 0, timeS, got, true);
+      cylinderSourcesLightInto([lamp, windows], closed.radiusM, wrapped, timeS, want);
+      expect(got).toEqual(want);
+      frameLightAtInto(closed, absS, 0, timeS, got, false);
+      lightAtInto(closed, absS, 0, timeS, want);
+      expect(got).toEqual(want);
+      const ring: RingSpec = { ...open, lightSources: [lamp] };
+      frameLightAtInto(ring, absS, 0, timeS, got, true);
+      lightAtInto(ring, absS, 0, timeS, want);
+      expect(got).toEqual(want);
+    }
+  });
+
+  it('frameDayFractionAt runs on the first window source, else the first lamp, with the flag', () => {
+    const lampFirst: AxialLine = { ...lamp, phase: 0.6, dayLengthS: 700 };
+    const both: RingSpec = { ...closed, lightSources: [lampFirst, windows] };
+    const lampOnly: RingSpec = { ...closed, lightSources: [lampFirst] };
+    for (const { sNorm, timeS } of grid()) {
+      const absS = sNorm * closed.circumferenceM;
+      expect(frameDayFractionAt(both, absS, timeS, true)).toBe(
+        cylinderSourceDayFraction(windows, timeS),
+      );
+      expect(frameDayFractionAt(lampOnly, absS, timeS, true)).toBe(
+        cylinderSourceDayFraction(lampFirst, timeS),
+      );
+      expect(frameDayFractionAt(both, absS, timeS, false)).toBe(dayFractionAt(both, absS, timeS));
+      expect(frameDayFractionAt({ ...open, lightSources: [lampFirst] }, absS, timeS, true)).toBe(
+        dayFractionAt(open, absS, timeS),
+      );
+    }
+  });
+
+  it('cylinderSourceDayFraction is 0.5 when the source is brightest', () => {
+    // The lamp peaks where -cos(2 pi f) is 1; the window mirror is fully open at mid-day.
+    const noonS = (0.5 - lamp.phase) * DAY;
+    expect(cylinderSourceDayFraction(lamp, noonS)).toBeCloseTo(0.5, 12);
+    expect(windowMirrorState(windows, noonS).open).toBe(1);
   });
 });

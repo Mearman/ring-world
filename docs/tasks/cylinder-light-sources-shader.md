@@ -23,14 +23,14 @@ owns:
   - tools/bench/gpu-checks/cylinder-light-sources-shader.ts
   - packages/light/src/constants.ts                          # LIGHT_KIND_CYLINDER_SOURCES only
   - packages/light/src/index.ts                              # additive exports only
-  - packages/light/src/cylinder-sources/cylinder-sources.ts  # windowMirrorStateInto, windowBeamCoverage
+  - packages/light/src/cylinder-sources/cylinder-sources.ts  # windowMirrorStateInto, windowBeamCoverage, cylinderSourceDayFraction
   - packages/light/src/cylinder-sources/index.ts
   - packages/light/src/cylinder-sources/frame-light.ts
   - packages/light/src/cylinder-sources/frame-light.test.ts
   - packages/light/src/shader/cylinder-sources-wgsl.ts
   - packages/light/src/shader/light-wgsl.ts                  # kind-3 branch only
   - packages/light/src/shader/light-mirror.ts                # kind-3 branch only
-  - packages/render/src/sky/light-compat.ts                  # cylinderSourcesLightFill, frameLightAtInto
+  - packages/render/src/sky/light-compat.ts                  # cylinderSourcesLightFill, frameLightUniforms, the frameLightAtInto re-export
   - packages/render/src/sky/light-compat.test.ts
   - packages/render/src/worker.ts                            # lightFill selection only
   - packages/render/src/shadows/pass.ts                      # setRenderFlags and the default parts' star only
@@ -280,6 +280,14 @@ owns:
   - apps/web/src/starwell-beams/shafts.ts
   - apps/web/src/starwell-beams/boot.ts
   - apps/web/src/starwell-beams/beams.test.ts
+  # The transit-ride shadow flicker, sampled in @arcward/sim and sent to the transit-ride pass (log 2026-12-11-cylinder-light-sources-transit-flicker).
+  # The transit files belong to other tasks' owns lists; the change in each is only the frame light selection and its flag argument.
+  - packages/sim/src/frame-light-callers.test.ts
+  - packages/sim/src/transit/cylinder-light-sources.test.ts
+  - packages/sim/src/transit/kinematics.ts
+  - packages/sim/src/transit/state.ts
+  - packages/sim/src/transit/transit.test.ts
+  - apps/web/src/transit/boot.ts
 depends_on: [contract-cylinder-light-sources]
 critical_path: false
 size: M
@@ -298,11 +306,12 @@ Every ring and cylinder scenario is lit in the render path by its own physical s
 
 ## Produces
 
-- `packages/render/src/sky/cylinder-sources.ts`: `CYLINDER_LIGHT_SOURCES_FLAG`, `packCylinderSourceUniforms(sources, radiusM, timeS, out, offset)` (three `vec4` rows, at most one window and one lamp source), `cylinderSkyLightAt(...)` (the CPU mapping), `cylinderSourcesModeFor(enabled, ring, quality)` and `CYLINDER_SOURCES_SKY_WGSL` (`cylSkySurfaceLight`, `cylLampLevel`, `cylLampTube`).
+- `packages/render/src/sky/cylinder-sources.ts`: `CYLINDER_LIGHT_SOURCES_FLAG` and `hasCylinderLightSources` (re-exported from `@arcward/light`), `packCylinderSourceUniforms(sources, radiusM, timeS, out, offset)` (three `vec4` rows, at most one window and one lamp source), `cylinderSkyLightAt(...)` (the CPU mapping), `cylinderSourcesModeFor(enabled, ring, quality)` and `CYLINDER_SOURCES_SKY_WGSL` (`cylSkySurfaceLight`, `cylLampLevel`, `cylLampTube`).
 - Pipeline override `SKY_CYL_SOURCES` in `sky.wgsl` and `HSKY_CYL_SOURCES` in `hifi-sky.wgsl`: `0` the ring's scheme, `1` hero, `2` laptop.
 - `Renderer` calls `setRenderFlags(flags)` on any mounted pass that has it.
 - Page flag `cylinder-light-sources` (`apps/web/src/flags/cylinder-light-sources.ts`), off by default, and `cylinderLightSourcesOn(app)` for main-thread models that feed render passes; `frameLightAtInto` exported from `@arcward/render`.
-- The shared frame light from the sources (decision `2026-12-11-cylinder-light-sources-in-the-frame-light`): `cylinderSourcesLightInto`, `cylinderSourcesUniforms` and light block kind `LIGHT_KIND_CYLINDER_SOURCES` in `@arcward/light`; `cylinderSourcesLightFill` and `frameLightAtInto` in `packages/render/src/sky/light-compat.ts`, chosen by the render worker under the flag; `ShadowsPass.setRenderFlags` and `frameStarAt` for the shadow star; `frameLightUniforms` and `setRenderFlags` on every pass that samples the light itself, including the hifi atmosphere's prepare pass and lookup tables (`HIFI_MULTI_SCATTER_SCALE_WGSL`) and the M1 atmosphere.
+- The CPU selection in `@arcward/light` (`cylinder-sources/frame-light.ts`), so `@arcward/sim` reaches it: `CYLINDER_LIGHT_SOURCES_FLAG`, `hasCylinderLightSources`, `frameLightAtInto` and `frameDayFractionAt` (the local day fraction on the same light), with `cylinderSourceDayFraction` in `cylinder-sources.ts`; render re-exports the first three. `sampleShadowFlickerInto` in `@arcward/sim` takes a `cylinderSources` argument (the sim world's flag in `stepTransit`, `cylinderLightSourcesOn(app)` in the transit boot).
+- The shared frame light from the sources (decision `2026-12-11-cylinder-light-sources-in-the-frame-light`): `cylinderSourcesLightInto`, `cylinderSourcesUniforms` and light block kind `LIGHT_KIND_CYLINDER_SOURCES` in `@arcward/light`; `cylinderSourcesLightFill` in `packages/render/src/sky/light-compat.ts`, chosen by the render worker under the flag, beside a re-export of `frameLightAtInto`; `ShadowsPass.setRenderFlags` and `frameStarAt` for the shadow star; `frameLightUniforms` and `setRenderFlags` on every pass that samples the light itself, including the hifi atmosphere's prepare pass and lookup tables (`HIFI_MULTI_SCATTER_SCALE_WGSL`) and the M1 atmosphere.
 
 ## Steps
 
@@ -330,6 +339,6 @@ Full-resolution before and after screenshots (flag off, flag on) of the open rin
 
 ## Out of scope
 
-- The main-thread page features in `apps/web/src` whose result is not drawn by the renderer (HUD, audio, DOM and SVG overlays, the UI scrim, the non-WebGPU fallback) still follow the ring's scheme. Every render pass asks the frame light (`frameLightAtInto`, `frameLightUniforms`) with the flag, and so do the main-thread models that feed render passes through a bridge (arch-sunbeams, starwell-beams, rim-aurora, meteor-shower; rim-lightning skips closed cylinders). `packages/render/src/sky/frame-light-callers.test.ts` and `apps/web/src/flags/cylinder-light-sources-web-callers.test.ts` list the files that call the scheme directly and why (logs `2026-12-11-cylinder-light-sources-remaining-passes`, `2026-12-11-cylinder-light-sources-web-effects`).
+- The main-thread page features in `apps/web/src` whose result is not drawn by the renderer (HUD, audio, DOM and SVG overlays, the UI scrim, the non-WebGPU fallback), and the `@arcward/sim` samplers that feed gameplay rather than a render pass (fauna behaviour, survival exposure, thermals, the terminator microclimate, agent observation), still follow the ring's scheme. Every render pass asks the frame light (`frameLightAtInto`, `frameLightUniforms`) with the flag, and so do the main-thread models that feed render passes through a bridge (arch-sunbeams, starwell-beams, rim-aurora, meteor-shower; rim-lightning skips closed cylinders). So does the transit-ride shadow flicker (`sampleShadowFlickerInto` in `@arcward/sim`). `packages/render/src/sky/frame-light-callers.test.ts`, `apps/web/src/flags/cylinder-light-sources-web-callers.test.ts` and `packages/sim/src/frame-light-callers.test.ts` list the files that call the scheme directly and why (logs `2026-12-11-cylinder-light-sources-remaining-passes`, `2026-12-11-cylinder-light-sources-web-effects`, `2026-12-11-cylinder-light-sources-transit-flicker`).
 - The star disc of an orbital or squares base ring is still drawn from the scheme. (With an axial lamp present, the scheme's Scheme C source, the axis-line hoop or track sun, is no longer drawn.)
 - Separate lamps for the three strips of the three-strip preset (decision `2026-12-11-cylinder-light-scenario-sources`).

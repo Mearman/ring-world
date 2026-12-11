@@ -17,6 +17,13 @@ function dayFraction(timeS: number, dayLengthS: number, phase: number): number {
   return fract(phase + timeS / dayLengthS);
 }
 
+/**
+ * A source's own day fraction at `timeS`, in [0, 1): `fract(phase + timeS / dayLengthS)`, the clock every model here runs on. Noon is 0.5 for both kinds (a window's lit half is [0.25, 0.75], a lamp is brightest where `-cos(2 pi f)` peaks).
+ */
+export function cylinderSourceDayFraction(src: CylinderLightSource, timeS: number): number {
+  return dayFraction(timeS, src.dayLengthS, src.phase);
+}
+
 /** Signed angular difference a - b wrapped to (-pi, pi]. */
 function angleDelta(a: number, b: number): number {
   const d = (((a - b) % TWO_PI) + TWO_PI) % TWO_PI;

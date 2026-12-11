@@ -56,6 +56,11 @@ const FRAME_LIGHT_CALLERS: readonly { model: string; fn: string; boot: string }[
   },
 ];
 
+/** Samplers in `@arcward/sim` whose result an apps/web boot sends to a render pass: the sampler asks the frame light itself (guarded by `packages/sim/src/frame-light-callers.test.ts`), so the boot must hand it the page flag. */
+const SIM_FRAME_LIGHT_CALLERS: readonly { fn: string; boot: string }[] = [
+  { fn: 'sampleShadowFlickerInto', boot: 'transit/boot.ts' },
+];
+
 // A call of the scheme sampler, including through a namespace (`lightMod.lightAtInto(`); `frameLightAtInto(` does not match (capital L).
 const SCHEME_CALL = /(?<![\w$#])(?:[\w$]+\.)?(lightAtInto|lightAt)\(/;
 
@@ -93,6 +98,15 @@ describe('apps/web light samplers follow the frame light where they are drawn', 
       expect(bootText, boot).toMatch(/const cylinderSources = cylinderLightSourcesOn\(app\);/);
       // The model call in the boot passes that value, not a literal.
       expect(bootText, boot).toMatch(new RegExp(`\\b${fn}\\([^)]*\\bcylinderSources\\b`));
+    }
+  });
+
+  it('has every boot of a bridged @arcward/sim sampler hand it the page flag', () => {
+    for (const { fn, boot } of SIM_FRAME_LIGHT_CALLERS) {
+      const bootText = source(boot);
+      expect(bootText, boot).toMatch(/const cylinderSources = cylinderLightSourcesOn\(app\);/);
+      // The arguments nest calls (`absS(pos)`), so the match runs to the end of the statement.
+      expect(bootText, boot).toMatch(new RegExp(`\\b${fn}\\([^;]*?\\bcylinderSources,`));
     }
   });
 });

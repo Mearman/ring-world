@@ -6,7 +6,6 @@ import {
   absS,
   type CylinderLightSource,
   floorMod,
-  type LightSample,
   type RingSpec,
   type SunThroughWindows,
 } from '@arcward/core';
@@ -17,6 +16,7 @@ import {
   cylinderSourcesLightInto,
   cylinderSourcesUniforms,
   dayLengthS,
+  frameLightAtInto,
   lightAtInto,
   lightUniforms,
   lightWgsl,
@@ -33,8 +33,10 @@ import {
   reportCylinderSourcesOverCap,
 } from './cylinder-sources.ts';
 
+// `frameLightAtInto` is the one CPU selection (in `@arcward/light`, so `@arcward/sim` reaches it too); render passes import it from here as before.
 export {
   dayLengthS as skyDayLengthS,
+  frameLightAtInto,
   lightUniforms as packSkyLightBlock,
   lightWgsl as SKY_LIGHT_WGSL,
   timeForDayFraction,
@@ -88,30 +90,6 @@ export const skyLightFill: LightFill = (
   time[0] = finiteOr(daySec, 0);
   time[1] = dayS > 0 && Number.isFinite(daySec) ? daySec / dayS : 0;
 };
-
-/**
- * The frame light at `(absS, u, timeS)` into `out`: a closed cylinder's own sources
- * (`cylinderSourcesLightInto`) when `cylinderSources` is set and the ring lists them
- * (`hasCylinderLightSources`, the predicate the sky passes use), the ring's scheme (`lightAtInto`)
- * otherwise. Every CPU reader that must agree with the frame's `sunDir` (the shadow passes) asks
- * this, with the same flag the renderer's `lightFill` was chosen by. Allocates nothing.
- */
-export function frameLightAtInto(
-  ring: RingSpec,
-  absSM: number,
-  u: number,
-  timeS: number,
-  out: LightSample,
-  cylinderSources: boolean,
-  repairedMask = 0,
-): LightSample {
-  const sources = ring.lightSources;
-  if (cylinderSources && sources !== undefined && hasCylinderLightSources(ring)) {
-    const c = ring.circumferenceM;
-    return cylinderSourcesLightInto(sources, ring.radiusM, floorMod(absSM, c) / c, timeS, out);
-  }
-  return lightAtInto(ring, absSM, u, timeS, out, repairedMask);
-}
 
 /**
  * The frame's 16-float light block for `ring` at `timeS` into `out`: a closed cylinder's own sources (`cylinderSourcesUniforms`, kind `LIGHT_KIND_CYLINDER_SOURCES`) when `cylinderSources` is set and the ring lists them (`hasCylinderLightSources`), the ring's scheme (`lightUniforms`) otherwise, so a pass that packs its own copy of the block uploads the same block the frame light holds. Returns how many sources the pack cap left out (0 on the scheme path). Allocates nothing.

@@ -11,7 +11,7 @@ const srcRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 /** Files under `packages/render/src` allowed to call the scheme directly, each with why. */
 const SCHEME_CALLERS: Readonly<Record<string, string>> = {
   'sky/light-compat.ts':
-    'the selection itself: skyLightFill, frameLightAtInto and frameLightUniforms',
+    'the block selection itself: skyLightFill and frameLightUniforms (the CPU sample selection, frameLightAtInto, is in @arcward/light and re-exported here)',
   'shadows/star.ts': 'starAt is the scheme half of frameStarAt',
   'sky/pass.ts':
     "the star's position, disc and glare stay on the scheme; the surface light is cylinderSkyLightAt under cylinderSourcesModeFor",

@@ -10,9 +10,11 @@ import type {
 import {
   axialLineIrradiance,
   CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_LIGHT_SOURCES_FLAG,
   CYLINDER_SKY_NIGHT_FLOOR,
   CYLINDER_SOURCE_ROW_FLOATS,
   cylinderSourcesLightInto,
+  hasCylinderLightSources,
   MAX_CYLINDER_LAMP_SOURCES,
   MAX_CYLINDER_WINDOW_SOURCES,
   packCylinderSourceRows,
@@ -20,17 +22,16 @@ import {
   windowMirrorStateInto,
 } from '@arcward/light';
 import { obs } from '@arcward/obs';
-import { isCappedCylinder } from './oneill.ts';
 
+// The flag name and the ring predicate live in `@arcward/light` beside `frameLightAtInto`, so the render passes, the main-thread models and `@arcward/sim` select the light with one copy of each.
 export {
   CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_LIGHT_SOURCES_FLAG,
   CYLINDER_SKY_NIGHT_FLOOR,
+  hasCylinderLightSources,
   MAX_CYLINDER_LAMP_SOURCES,
   MAX_CYLINDER_WINDOW_SOURCES,
 };
-
-/** `?flags=cylinder-light-sources`: light closed cylinders from `RingSpec.lightSources`. */
-export const CYLINDER_LIGHT_SOURCES_FLAG = 'cylinder-light-sources';
 
 /**
  * Specialisation index of the sky pipelines (`SKY_CYL_SOURCES`, `HSKY_CYL_SOURCES`): `0` the ring's own light scheme (every existing pipeline), `1` the hero tier (the window strip loop of `cylinderSourcesWgsl`, one pass per window strip), `2` the laptop tier (the nearest landing patch in closed form, constant work per pixel).
@@ -70,11 +71,6 @@ export const packCylinderSourceUniforms: (
   out: Float32Array,
   offset: number,
 ) => number = packCylinderSourceRows;
-
-/** True when `ring` is a closed cylinder that lists light sources. */
-export function hasCylinderLightSources(ring: RingSpec): boolean {
-  return isCappedCylinder(ring) && (ring.lightSources?.length ?? 0) > 0;
-}
 
 /** Sky pipeline specialisation for this ring and frame (`0` unless the flag is on and the ring qualifies). */
 export function cylinderSourcesModeFor(
