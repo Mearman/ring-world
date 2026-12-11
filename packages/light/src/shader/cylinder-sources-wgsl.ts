@@ -8,6 +8,7 @@
 
 import {
   CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_NIGHT_DIRECTION_SHARE,
   CYLINDER_SKY_NIGHT_FLOOR,
 } from '../cylinder-sources/frame-light.ts';
 
@@ -21,6 +22,7 @@ const CYL_STRIP_EDGE_FRACTION: f32 = 0.05;
 const CYL_LAMP_SMOOTH_HI: f32 = 0.4;
 const CYL_SKY_NIGHT_FLOOR: f32 = ${CYLINDER_SKY_NIGHT_FLOOR.toFixed(4)};
 const CYL_LAMP_DAYLIGHT_W_M2: f32 = ${CYLINDER_LAMP_DAYLIGHT_W_M2.toFixed(1)};
+const CYL_NIGHT_DIRECTION_SHARE: f32 = ${CYLINDER_NIGHT_DIRECTION_SHARE.toFixed(4)};
 
 fn cylDayFraction(timeS: f32, dayLengthS: f32, phase: f32) -> f32 {
   return fract(phase + timeS / dayLengthS);
@@ -120,9 +122,27 @@ struct CylSourcesLight {
   skyLight: f32,
 };
 
+// Twin of writeCylinderLightDirection: V / |V| at |V| >= CYL_NIGHT_DIRECTION_SHARE; below, the
+// elevation angle moves from the lit one (straight up when |V| <= 1e-6) toward -pi/2 by
+// 1 - smoothstep(0, 1, |V| / share), keeping the lit lean along x, exactly (0, 0, -1) at |V| = 0.
+fn cylLightDirection(v: vec2<f32>, len: f32) -> vec3<f32> {
+  if (len >= CYL_NIGHT_DIRECTION_SHARE) {
+    return vec3<f32>(v.x / len, 0.0, v.y / len);
+  }
+  let share = smoothstep(0.0, 1.0, len / CYL_NIGHT_DIRECTION_SHARE);
+  if (share == 0.0) {
+    return vec3<f32>(0.0, 0.0, -1.0);
+  }
+  let lean = select(1.0, -1.0, v.x < 0.0);
+  let litElev = select(0.5 * CYL_PI, atan2(v.y, abs(v.x)), len > 1e-6);
+  let elev = -0.5 * CYL_PI + (litElev + 0.5 * CYL_PI) * share;
+  return vec3<f32>(lean * cos(elev), 0.0, sin(elev));
+}
+
 // Shader twin of cylinderSourcesLightInto from the packed source rows (packCylinderSourceRows):
 // the window beam from (-sin tilt, 0, cos tilt) with visibility = coverage * open, the lamp from
-// overhead with visibility = lamp level, summed as vectors; sunVisible = min(|sum|, 1). nearest
+// overhead with visibility = lamp level, summed as vectors; sunVisible = min(|sum|, 1), the
+// direction from cylLightDirection (below the horizon when the sources are dark). nearest
 // selects the closed-form landing patch instead of the strip loop (the same value).
 fn cylSourcesLight(win: vec4<f32>, lamp: vec4<f32>, clock: vec4<f32>, sNorm: f32, nearest: bool) -> CylSourcesLight {
   let theta = CYL_TWO_PI * sNorm;
@@ -144,7 +164,7 @@ fn cylSourcesLight(win: vec4<f32>, lamp: vec4<f32>, clock: vec4<f32>, sNorm: f32
   v.y = v.y + level;
   admitted = admitted + level;
   let len = length(v);
-  let dir = select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(v.x / len, 0.0, v.y / len), len > 1e-6);
+  let dir = cylLightDirection(v, len);
   return CylSourcesLight(
     dir,
     min(len, 1.0),

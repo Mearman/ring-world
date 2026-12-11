@@ -339,8 +339,7 @@ for (const kind of ['sky', 'hifi'] as const) {
           await frameAt(await makeRenderer(kind, airAligned, true, 'high'), lampNight, hoopPose),
         );
         console.log(`hifi air at lamp night: flag off ${off}, on ${shifted}, aligned ${aligned}`);
-        // Software WebGPU: flag off 222 (the scheme's noon air), flag on 5.1; without the multiple-
-        // scattering scale (hifiMultiScatterScale) the lamp-off air still reached 31.7.
+        // Flag off 222.3 (the scheme's noon air), flag on 3.3 (headless Chromium on an NVIDIA GB10 over Vulkan). The lookup tables now see the light below the horizon at the lamp's night (CYLINDER_NIGHT_DIRECTION_SHARE), so the air is 3.3 with the multiple-scattering scale (hifiMultiScatterScale) forced to 1 too: this case no longer tells that scale apart. Before the night direction it was 5.1 with the scale and 31.7 without.
         expect(off).toBeGreaterThan(100);
         expect(shifted).toBeLessThan(12);
         expect(Math.abs(shifted - aligned)).toBeLessThan(1);

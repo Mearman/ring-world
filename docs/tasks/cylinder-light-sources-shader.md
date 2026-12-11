@@ -102,6 +102,7 @@ owns:
   - packages/render/src/cloud-lightning/placement.ts
   - packages/render/src/cloud-virga/pass.ts
   - packages/render/src/clouds/pass.ts
+  - packages/render/src/clouds/cylinder-sources-night.browser.test.ts   # clouds dark at the sources' night (log 2026-12-11-cylinder-light-sources-night-direction)
   - packages/render/src/coastal-surf/pass.test.ts
   - packages/render/src/coastal-surf/pass.ts
   - packages/render/src/coastal-surf/placement.ts
@@ -333,7 +334,7 @@ Every ring and cylinder scenario is lit in the render path by its own physical s
 - With the flag off, or on an open ring, every sky output is bit-identical (`src/sky/__golden__` unchanged, `cylinder-sources.browser.test.ts` compares frames exactly).
 - With the flag on, the banded preset's arch follows its mirrors (day differs from the scheme, night is dark) and the lamp presets follow the lamp cycle, in both sky passes; hero and laptop agree within the parity tolerance.
 - Laptop tier: constant per-pixel work for the window strips (nearest landing patch); hero tier: the strip loop. Sky row budget from design 34: 0.5 ms laptop, 0.6 ms hero.
-- With the flag on, the shared frame light of a closed cylinder comes from its sources (`light-compat.test.ts`, `frame-light.test.ts`): a flat floor receives exactly the model's irradiance, window light is zero at night, and with the flag off or no sources `cylinderSourcesLightFill` writes the same frame uniform bytes as `skyLightFill`.
+- With the flag on, the shared frame light of a closed cylinder comes from its sources (`light-compat.test.ts`, `frame-light.test.ts`): a flat floor receives exactly the model's irradiance while the sources are lit, window light is zero at night and the light direction is below the horizon there (straight down when every source is dark), and with the flag off or no sources `cylinderSourcesLightFill` writes the same frame uniform bytes as `skyLightFill`.
 - With the flag on and an axial lamp, neither sky pass draws the scheme's own source beside the lamp line.
 - `pnpm check` passes.
 
