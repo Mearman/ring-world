@@ -14,6 +14,7 @@ export const HABITAT_CHOICES: readonly UiHabitatChoice[] = Object.freeze([
   { id: 'open', name: 'Open ring' },
   { id: 'island-three', name: 'Island Three' },
   { id: 'island-three-banded', name: 'Island Three (Banded)' },
+  { id: 'rama', name: 'Rama' },
   { id: 'topopolis', name: 'Topopolis' },
 ]);
 

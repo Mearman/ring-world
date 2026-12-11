@@ -20,6 +20,7 @@ describe('ring picker habitat bridge', () => {
       'open',
       'island-three',
       'island-three-banded',
+      'rama',
       'topopolis',
     ]);
     for (const choice of HABITAT_CHOICES) {
