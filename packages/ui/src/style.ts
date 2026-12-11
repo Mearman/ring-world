@@ -75,6 +75,13 @@ export const UI_CSS = `
     overscroll-behavior: contain;
     scrollbar-width: thin;
   }
+  /* Walk / Fly / Craft can grow tall in Fly with Craft and Autopilot open. When the column is
+     full it gives way together with the tool panels and scrolls inside itself (it has
+     overflow-y: auto) instead of pushing into the bottom right corner. */
+  .aw-ui .aw-top-right > .aw-p-mode {
+    flex: 0 1 auto;
+    min-height: 52px;
+  }
   /* The dev-only Performance HUD gives way first. */
   .aw-ui .aw-top-right > .aw-p-perf-hud {
     flex: 0 1000 auto;
@@ -840,6 +847,51 @@ button.aw-opt-chip[aria-pressed="true"] { --aw-kind-knob: #f8d288; }
   .aw-ui input[type="range"] { min-height: 36px; }
   .aw-ui input[type="range"]::-webkit-slider-thumb { width: 20px; height: 20px; margin-top: -8px; }
   .aw-ui input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @starting-style {
+    .aw-toast.aw-show,
+    .aw-lock-hint.aw-show {
+      opacity: 0;
+    }
+  }
+}
+
+@supports (content-visibility: auto) {
+  .aw-errors li {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 26px;
+  }
+  .aw-bar-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 24px;
+  }
+}
+
+@supports (reading-flow: grid-rows) {
+  @media (max-width: 640px) {
+    .aw-ui {
+      reading-flow: grid-rows;
+    }
+  }
+}
+
+@supports (reading-flow: flex-visual) {
+  .aw-fly-chips {
+    reading-flow: flex-visual;
+  }
+}
+
+@supports (text-box: trim-both cap alphabetic) {
+  .aw-ui .aw-badge,
+  .aw-ui .aw-restore,
+  .aw-ui .aw-restore kbd,
+  .aw-toast,
+  .aw-lock-hint,
+  .aw-ui .aw-share-btn {
+    text-box: trim-both cap alphabetic;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
