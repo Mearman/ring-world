@@ -40,6 +40,7 @@ import {
   type LagoonShaftsHeightSampler,
   type LagoonShaftsPassStats,
   type LagoonShaftsSkipReason,
+  lagoonShaftsBiomeMode,
   type PackLagoonShaftsOptions,
   packLagoonShaftsInto,
   wrapLagoonShaftsAbsS,
@@ -436,6 +437,14 @@ export class LagoonShaftsPass implements RenderPass {
     const ring = ctx.ring ?? this.#ring;
     if (!this.#active || !ring) {
       this.#recordSkip('disabled', false, 0);
+      return;
+    }
+    if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+      this.#recordSkip('wrecked', false, 0);
+      return;
+    }
+    if (lagoonShaftsBiomeMode(ring) === 'excluded-biome') {
+      this.#recordSkip('excluded-biome', false, 0);
       return;
     }
 
