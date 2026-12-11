@@ -1,7 +1,7 @@
 import type { MainToSim, ObsContext, ObsRecord, SimToMain } from '@arcward/core';
 import type { Hub, Sink } from '@arcward/obs';
 import type { Channel } from '@arcward/transport';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { BenchCollector, isSoftwareAdapterInfo } from './collect.ts';
 import { runBench } from './harness.ts';
@@ -399,6 +399,7 @@ describe('runBench ring swaps', () => {
       sim: fakeSim,
       started: Promise.resolve(true),
       firstFrame: Promise.resolve(10),
+      setQuality() {},
       onRingChange(fn: () => void) {
         ringListeners.add(fn);
         return () => ringListeners.delete(fn);
@@ -410,7 +411,7 @@ describe('runBench ring swaps', () => {
     expect(scene).toBeDefined();
     const handle = runBench(fakeApp, scene as NonNullable<typeof scene>, { settleMs: 0 });
     const followPaths = () => sent.filter((m) => m.type === 'followPath').length;
-    while (followPaths() === 0) await Promise.resolve();
+    await vi.waitFor(() => expect(followPaths()).toBe(1));
 
     const hist = (n: string): ObsRecord => ({
       k: 'hist',
