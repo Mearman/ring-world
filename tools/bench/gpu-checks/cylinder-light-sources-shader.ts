@@ -107,6 +107,14 @@ const cylinderShots: GpuCheckShot[] = CYLINDERS.flatMap(({ id, label, source }) 
   ),
 );
 
+/**
+ * The sky pipelines test depth `equal` against the clear value, so a pixel that terrain, water or
+ * the walls already cover costs the sky pass nothing. Inside a closed cylinder those cover the
+ * whole frame and the pass measures 0.00 ms, which proves nothing; with them off the pass draws the
+ * cylinder interior (arch, end caps, lamp) across the frame, which is its worst case.
+ */
+const SKY_ONLY_FLAGS = ['no-render-terrain', 'no-render-water', 'no-render-waterfalls'] as const;
+
 /** A slow look-around 1.4 km above the floor at s = 0 of `cylinder`, at one quality and sky pass. */
 function skyScene(
   id: string,
@@ -121,7 +129,7 @@ function skyScene(
     address: `${BASE}&t=0.5&cylinder=${cylinder}`,
     quality,
     durationS: 8,
-    flags: [CYLINDER_FLAG, FLAG, ...extraFlags],
+    flags: [CYLINDER_FLAG, FLAG, ...SKY_ONLY_FLAGS, ...extraFlags],
     keyframes: [
       { atS: 0, pos: { ts0: 0, s: 0, u: 0, h: 1_400 }, look: [Math.PI / 2, 0.2] },
       { atS: 4, pos: { ts0: 0, s: 0, u: 0, h: 1_400 }, look: [Math.PI, 0.9] },
@@ -141,6 +149,7 @@ const gpuCheck: GpuCheckSpec = {
     skyScene('cylinder-sources-banded-hero', 'island-three-banded', 'high', []),
     skyScene('cylinder-sources-banded-laptop', 'island-three-banded', 'low', []),
     skyScene('cylinder-sources-lamp-hero', 'rama', 'high', []),
+    skyScene('cylinder-sources-lamp-laptop', 'rama', 'low', []),
     skyScene('cylinder-sources-banded-hero-m1', 'island-three-banded', 'high', ['no-atmo-hifi']),
     skyScene('cylinder-sources-banded-laptop-m1', 'island-three-banded', 'low', ['no-atmo-hifi']),
   ],

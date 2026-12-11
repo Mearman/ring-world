@@ -288,6 +288,12 @@ owns:
   - packages/sim/src/transit/state.ts
   - packages/sim/src/transit/transit.test.ts
   - apps/web/src/transit/boot.ts
+  # These belong to bench-harness and sim-core; the change lets a benchmark path run in a habitat swapped in after boot (the GPU check's cylinder scenes).
+  - apps/web/src/bench/harness.ts       # restart the path on a live ring swap only
+  - apps/web/src/bench/collect.ts       # discardSamples only
+  - apps/web/src/bench/bench.test.ts    # ring swap test only
+  - packages/sim/src/worker.ts          # keep a path through the deferred ground placement only
+  - packages/sim/src/worker.test.ts     # deferred placement path test only
 depends_on: [contract-cylinder-light-sources]
 critical_path: false
 size: M
