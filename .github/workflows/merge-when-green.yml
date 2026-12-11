@@ -1,0 +1,35 @@
+# Merges the upstream sync branch into main once its `packages` job has passed on the exact head.
+#
+# sync-upstream.yml opens a pull request from `sync/upstream-<commit>` carrying the `automerge`
+# label. The branch is pushed with a deploy key, so pr.yml runs for it as a push. The merge is a
+# fast-forward push of that head to main, also by the deploy key, so it starts the Pages deploy.
+#
+# The required check is `packages`, not the aggregate `check`: `check` includes the sharded render
+# job, which fails on upstream's own main (the cliff-spray, hifi and waterfalls browser tests), so
+# it would never let a sync through. A render regression that upstream introduces therefore does
+# not block the mirror; a failure in the repo checks, typecheck, lint or node and browser tests of
+# the other packages does.
+name: Merge when green
+on:
+  workflow_run:
+    workflows: [PR checks]
+    types: [completed]
+concurrency:
+  group: merge-when-green-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+jobs:
+  merge:
+    if: startsWith(github.event.workflow_run.head_branch, 'sync/upstream-')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: ExaDev/merge-when-green@v1
+        with:
+          ssh-key: ${{ secrets.DEPLOY_KEY }}
+          merge-method: fast-forward
+          allow-merge-commits: true
+          update-behind: true
+          required-check: packages
