@@ -1,4 +1,4 @@
-// WebGPU tests for `?flags=cylinder-light-sources` in SkyPass and HifiSkyPass (task cylinder-light-sources-shader): the Renderer hands the flag to both passes; with it off, or on an open ring, the frame is bit-identical to a renderer without the flag; with it on, a closed cylinder's arch follows its sources (window mirrors, axial lamp) and the two tiers agree.
+// WebGPU tests for `?flags=cylinder-light-sources` in SkyPass and HifiSkyPass (task cylinder-light-sources-shader): the Renderer hands the flag to both passes; with it off, or on an open ring, the frame is bit-identical to a renderer without the flag; with it on, a closed cylinder's arch and window strips follow its sources (window mirrors, axial lamp) and the two tiers agree.
 import { floorMod, type RenderPass, type RingSpec } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { HifiSkyPass } from '../atmosphere-hifi/hifi-sky-pass.ts';
@@ -116,17 +116,69 @@ const hoopRing = buildOneillCylinderRingSpec(
   { ...axisBase, atmosphere: { ...axisBase.atmosphere, density: 0, haze: 0 } },
   'island-three',
 );
+// The banded preset on the same airless axis-line base: lit through its windows, with a scheme hoop.
+const windowHoopRing = buildOneillCylinderRingSpec(
+  { ...axisBase, atmosphere: { ...axisBase.atmosphere, density: 0, haze: 0 } },
+  'island-three-banded',
+);
 /** `ring` with its scheme's clock half a day out (phase in radians); its sources keep their own clock. */
 function shiftSchemeClock(ring: RingSpec): RingSpec {
-  return ring.light.kind === 'artificial'
-    ? {
-        ...ring,
-        light: {
-          kind: 'artificial',
-          artificial: { ...ring.light.artificial, phase: ring.light.artificial.phase + Math.PI },
-        },
-      }
-    : ring;
+  if (ring.light.kind === 'artificial') {
+    return {
+      ...ring,
+      light: {
+        kind: 'artificial',
+        artificial: { ...ring.light.artificial, phase: ring.light.artificial.phase + Math.PI },
+      },
+    };
+  }
+  if (ring.light.kind === 'orbital') {
+    return {
+      ...ring,
+      light: {
+        ...ring.light,
+        orbit: { ...ring.light.orbit, phase: ring.light.orbit.phase + Math.PI },
+      },
+    };
+  }
+  return ring;
+}
+// The banded preset with its scheme half a day from its window mirrors: at the mirrors' night the scheme is at noon and the other way round, so a window drawn from the scheme's clock is inverted.
+const bandedShifted = shiftSchemeClock(banded);
+const windowHoopShifted = shiftSchemeClock(windowHoopRing);
+// From the middle of land strip 0 (sNorm = 1/12) straight up across the axis: the antipode is
+// sNorm = 7/12, the middle of window strip 1 (pairs of 1/6, window half from phase 0.5), so the
+// centre of the frame is the window glazing and the external mirror beyond it.
+const windowPose = { s: banded.circumferenceM / 12, h: 1_400, pitch: Math.PI / 2 - 0.02 };
+/** Half-size, in pixels, of the square at the frame centre that the window strip fills. */
+const WINDOW_BLOCK_HALF = 6;
+
+function windowBlockLuma(rgba: Uint8Array): number {
+  let sum = 0;
+  let n = 0;
+  for (let y = H / 2 - WINDOW_BLOCK_HALF; y < H / 2 + WINDOW_BLOCK_HALF; y++) {
+    for (let x = W / 2 - WINDOW_BLOCK_HALF; x < W / 2 + WINDOW_BLOCK_HALF; x++) {
+      const i = (y * W + x) * 4;
+      sum += 0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0);
+      n++;
+    }
+  }
+  return sum / n;
+}
+
+/** A coarse luma map of the frame (one digit per 6 by 6 pixel cell, 0 dark to 9 white), for logs. */
+function lumaMap(rgba: Uint8Array): string {
+  const rows: string[] = [];
+  for (let cy = 0; cy < H; cy += 6) {
+    let row = '';
+    for (let cx = 0; cx < W; cx += 6) {
+      const i = ((cy + 3) * W + cx + 3) * 4;
+      const l = 0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0);
+      row += String(Math.min(9, Math.floor(l / 25.6)));
+    }
+    rows.push(row);
+  }
+  return rows.join('\n');
 }
 const hoopShifted = shiftSchemeClock(hoopRing);
 const hoopPose = { s: 0, h: 600, pitch: 0.9 };
@@ -172,6 +224,31 @@ for (const kind of ['sky', 'hifi'] as const) {
       expect(meanLuma(onNoon)).toBeGreaterThan(meanLuma(onNight) + 4);
     });
 
+    it('shows the window strips dark at the mirrors night and bright at their noon, whatever the scheme clock says', async (t) => {
+      if (!(await hasWebGpu())) return t.skip();
+      expect(bandedShifted).not.toBe(banded);
+      const noon = timeAtSourceFraction(banded, 0.5);
+      const night = timeAtSourceFraction(banded, 0.95);
+      const on = await makeRenderer(kind, bandedShifted, true, 'high');
+      const off = await makeRenderer(kind, bandedShifted, false, 'high');
+      const onNoon = await frameAt(on, noon, windowPose);
+      const onNight = await frameAt(on, night, windowPose);
+      const offNight = await frameAt(off, night, windowPose);
+      const l = {
+        onNoon: windowBlockLuma(onNoon),
+        onNight: windowBlockLuma(onNight),
+        offNight: windowBlockLuma(offNight),
+      };
+      console.log(
+        `${kind} window strip luma: ${JSON.stringify(l)}\nflag off, sources' night\n${lumaMap(offNight)}`,
+      );
+      // The block is the window: flag off, its mirror panel is drawn bright at any time.
+      expect(l.offNight).toBeGreaterThan(100);
+      // Chromium on an Apple M3 (Metal): flag on 4 at night and 187 (sky) or 190 (hifi) at noon; before the window band took the mirror state, the night block was 147 in both passes.
+      expect(l.onNight).toBeLessThan(40);
+      expect(l.onNoon).toBeGreaterThan(120);
+    });
+
     it('lights the three-strip preset from its axial lamp, following the lamp cycle, and the tiers agree', async (t) => {
       if (!(await hasWebGpu())) return t.skip();
       const hero = await makeRenderer(kind, threeStrip, true, 'high');
@@ -214,6 +291,36 @@ for (const kind of ['sky', 'hifi'] as const) {
       expect(brightPixels(shifted, 120)).toBe(0);
     });
 
+    it('draws no scheme hoop in a window-lit cylinder on an axis-line base ring', async (t) => {
+      if (!(await hasWebGpu())) return t.skip();
+      expect(windowHoopShifted).not.toBe(windowHoopRing);
+      const mirrorsNight = timeAtSourceFraction(windowHoopRing, 0.95);
+      // Flag off, the scheme's clock is visible in the frame: its hoop at full and dark differ.
+      const offShifted = await frameAt(
+        await makeRenderer(kind, windowHoopShifted, false, 'high'),
+        mirrorsNight,
+        hoopPose,
+      );
+      const offAligned = await frameAt(
+        await makeRenderer(kind, windowHoopRing, false, 'high'),
+        mirrorsNight,
+        hoopPose,
+      );
+      expect(diffFraction(offShifted, offAligned, 6)).toBeGreaterThan(0.01);
+      // Flag on, the window source is the light: the frame does not depend on the scheme's clock.
+      const shifted = await frameAt(
+        await makeRenderer(kind, windowHoopShifted, true, 'high'),
+        mirrorsNight,
+        hoopPose,
+      );
+      const aligned = await frameAt(
+        await makeRenderer(kind, windowHoopRing, true, 'high'),
+        mirrorsNight,
+        hoopPose,
+      );
+      expect(diffFraction(shifted, aligned, 0)).toBe(0);
+    });
+
     if (kind === 'hifi') {
       it('leaves the air dark at the lamp night whatever the scheme clock says (prepare pass, lookup tables)', async (t) => {
         if (!(await hasWebGpu())) return t.skip();
@@ -232,8 +339,7 @@ for (const kind of ['sky', 'hifi'] as const) {
           await frameAt(await makeRenderer(kind, airAligned, true, 'high'), lampNight, hoopPose),
         );
         console.log(`hifi air at lamp night: flag off ${off}, on ${shifted}, aligned ${aligned}`);
-        // Software WebGPU: flag off 222 (the scheme's noon air), flag on 5.1; without the multiple-
-        // scattering scale (hifiMultiScatterScale) the lamp-off air still reached 31.7.
+        // Flag off 222.3 (the scheme's noon air), flag on 3.3 (headless Chromium on an NVIDIA GB10 over Vulkan). The lookup tables now see the light below the horizon at the lamp's night (CYLINDER_NIGHT_DIRECTION_SHARE), so the air is 3.3 with the multiple-scattering scale (hifiMultiScatterScale) forced to 1 too: this case no longer tells that scale apart. Before the night direction it was 5.1 with the scale and 31.7 without.
         expect(off).toBeGreaterThan(100);
         expect(shifted).toBeLessThan(12);
         expect(Math.abs(shifted - aligned)).toBeLessThan(1);

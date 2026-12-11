@@ -8,7 +8,7 @@ import {
   type RingSpec,
   type SunThroughWindows,
 } from '@arcward/core';
-import { dcos, dhypot, dsin, floorMod } from '@arcward/detmath';
+import { datan2, dcos, dhypot, dsin, floorMod } from '@arcward/detmath';
 import { LIGHT_KIND_CYLINDER_SOURCES } from '../constants.ts';
 import { dayFractionAt, lightAtInto } from '../light.ts';
 import {
@@ -23,6 +23,40 @@ const TWO_PI = 2 * Math.PI;
 
 /** Night floor of the sky light inside a closed cylinder: the habitat's own faint glow. */
 export const CYLINDER_SKY_NIGHT_FLOOR = 0.02;
+
+/**
+ * Combined source strength (`|V|` in `cylinderSourcesLightInto`, the unclamped `sunVisible`) below which the reported light direction sinks under the floor's horizon, reaching straight down at 0. Passes that tell day from night by the light's elevation (the M1 clouds' sky light, the twilight effects) were written for a star that sets; a lamp or window beam stays overhead when it goes dark, so without this they would see noon at the sources' night. At or above this strength the direction is the sources' own, unchanged.
+ */
+export const CYLINDER_NIGHT_DIRECTION_SHARE = 0.05;
+
+/**
+ * Writes the unit light direction for the source vector `(vx, 0, vz)` of length `len` into `dir`. At `len >= CYLINDER_NIGHT_DIRECTION_SHARE` it is `V / |V|`. Below, the elevation angle is moved from the lit direction's (`atan2(vz, |vx|)`, or straight up when `len <= eps`) toward -pi/2 by `1 - smoothstep(0, 1, len / CYLINDER_NIGHT_DIRECTION_SHARE)`, keeping the lit direction's lean along x (spinward when `vx` is 0), so the direction is continuous in `len`, its elevation never rises above the lit one (a flat floor receives at most the model's light) and it is exactly `(0, 0, -1)` at `len = 0`. `eps` is the length below which `V` has no direction (the caller's float tolerance).
+ */
+function writeCylinderLightDirection(
+  vx: number,
+  vz: number,
+  len: number,
+  eps: number,
+  dir: [number, number, number],
+): void {
+  dir[1] = 0;
+  if (len >= CYLINDER_NIGHT_DIRECTION_SHARE) {
+    dir[0] = vx / len;
+    dir[2] = vz / len;
+    return;
+  }
+  const lean = vx < 0 ? -1 : 1;
+  const litElev = len > eps ? datan2(vz, Math.abs(vx)) : Math.PI / 2;
+  const share = smoothstep01(len / CYLINDER_NIGHT_DIRECTION_SHARE);
+  if (share === 0) {
+    dir[0] = 0;
+    dir[2] = -1;
+    return;
+  }
+  const elev = -Math.PI / 2 + (litElev + Math.PI / 2) * share;
+  dir[0] = lean * dcos(elev);
+  dir[2] = dsin(elev);
+}
 
 /**
  * Wall irradiance, W/m^2, that counts as full daylight for a lamp (`sunVisible = 1`): the full-output wall irradiance the presets size their lamps to (decision 2026-12-11-cylinder-light-scenario-sources, `E = 1000 W/m^2`).
@@ -119,7 +153,7 @@ const scratchState: WindowMirrorState = { tiltRad: 0, open: 0 };
  * - Both: `V = sum(visibility_i * dir_i)`, direction `V / |V|`, `sunVisible = min(|V|, 1)`, so
  * `sunVisible * dot(N, dir) = sum(visibility_i * dot(N, dir_i))` for every normal lit by both (Lambert is linear); the clamp only bites with both sources at full strength at once, which no preset has (each has one source).
  * - `skyLight`: the scattered light, the night floor plus the flux the open mirrors admit (`open * cos(tilt)`) plus the lamp level, saturating at 1.
- * - With nothing lit, the direction is straight up and `sunVisible` is 0.
+ * - Below `CYLINDER_NIGHT_DIRECTION_SHARE` of combined strength the direction sinks under the horizon (`writeCylinderLightDirection`), so with nothing lit it is straight down and `sunVisible` is 0: passes that read night from the light's elevation see night, as under a setting star.
  */
 export function cylinderSourcesLightInto(
   sources: readonly CylinderLightSource[],
@@ -155,15 +189,7 @@ export function cylinderSourcesLightInto(
     admitted += level;
   }
   const len = dhypot(vx, vz);
-  if (len > 1e-9) {
-    out.sunDirLocal[0] = vx / len;
-    out.sunDirLocal[1] = 0;
-    out.sunDirLocal[2] = vz / len;
-  } else {
-    out.sunDirLocal[0] = 0;
-    out.sunDirLocal[1] = 0;
-    out.sunDirLocal[2] = 1;
-  }
+  writeCylinderLightDirection(vx, vz, len, 1e-9, out.sunDirLocal);
   out.sunVisible = Math.min(len, 1);
   out.skyLight = CYLINDER_SKY_NIGHT_FLOOR + (1 - CYLINDER_SKY_NIGHT_FLOOR) * Math.min(admitted, 1);
   return out;
@@ -282,9 +308,7 @@ export function sampleCylinderSourcesBlock(
     admitted += level;
   }
   const len = dhypot(vx, vz);
-  out.sunDirLocal[0] = len > 1e-6 ? vx / len : 0;
-  out.sunDirLocal[1] = 0;
-  out.sunDirLocal[2] = len > 1e-6 ? vz / len : 1;
+  writeCylinderLightDirection(vx, vz, len, 1e-6, out.sunDirLocal);
   out.sunVisible = Math.min(len, 1);
   const floor = light[3] ?? CYLINDER_SKY_NIGHT_FLOOR;
   out.skyLight = floor + (1 - floor) * Math.min(admitted, 1);

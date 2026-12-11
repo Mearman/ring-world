@@ -8,6 +8,12 @@ import {
   RENDER_TARGETS,
   renderTargetExtent,
 } from '@arcward/core';
+import {
+  type HdrRgbStorageFormat,
+  MAX_RG11B10_FLOAT,
+  selectHdrRgbStorageFormat,
+} from '../device/capabilities.ts';
+import { deviceSupportsSubgroup32 } from '../device/subgroups.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { DEPTH_RECONSTRUCT_WGSL } from '../wgsl/depth.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
@@ -51,12 +57,29 @@ function replaceExactOnce(src: string, target: string, replacement: string): str
   return `${src.slice(0, idx)}${replacement}${src.slice(idx + target.length)}`;
 }
 
+const SSR_STORAGE_DECL = 'var rawOut: texture_storage_2d<rgba16float, write>;';
+
 /**
  * Returns the SSR compute WGSL module, optionally enabling half-precision (`shader-f16`) on
- * HDR probe/color blending while keeping ray marching, depth, and fade math in `f32`.
+ * HDR probe/color blending while keeping ray marching, depth, and fade math in `f32`, and
+ * optionally switching `rawOut` to `rg11b10ufloat` (`-50%` VRAM & bandwidth on RGB-only wet opaque).
  */
-export function buildSsrWgsl(useShaderF16: boolean): string {
-  if (!useShaderF16) return SSR_WGSL;
+export function buildSsrWgsl(
+  useShaderF16: boolean,
+  storageFormat: HdrRgbStorageFormat = 'rgba16float',
+): string {
+  const applyFormat = (src: string): string => {
+    if (storageFormat !== 'rg11b10ufloat') return src;
+    if (!src.includes('65504.0')) {
+      throw new Error('buildSsrWgsl missing expected sanitizeSsrRgb 65504.0 clamp');
+    }
+    return replaceExactOnce(
+      src,
+      SSR_STORAGE_DECL,
+      'var rawOut: texture_storage_2d<rg11b10ufloat, write>;',
+    ).replaceAll('65504.0', MAX_RG11B10_FLOAT.toFixed(1));
+  };
+  if (!useShaderF16) return applyFormat(SSR_WGSL);
   let code = `enable f16;\n${SSR_WGSL}`;
   code = replaceExactOnce(
     code,
@@ -165,11 +188,10 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
           textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(col), 1.0));
           if (col.x + col.y + col.z > 1e-5h) {`,
   );
-  return code;
+  return applyFormat(code);
 }
 
-/** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
-export const SSR_CLASSIFY_WGSL = /* wgsl */ `
+const SSR_CLASSIFY_HEADER_WGSL = /* wgsl */ `
 struct SsrClassifyParams {
   reflSize: vec4<f32>,
   sceneSize: vec4<f32>,
@@ -191,7 +213,61 @@ struct SsrClassifyParams {
 @group(0) @binding(7) var<storage, read_write> wetTiles: array<u32>;
 @group(0) @binding(8) var<storage, read_write> clearWetTiles: array<u32>;
 @group(0) @binding(9) var nearestSampler: sampler;
+`;
 
+const SSR_CLASSIFY_COMMIT_WGSL = /* wgsl */ `
+    let tileIdx = ty * tilesX + tx;
+    let prev = tileState[tileIdx];
+    let prevW = prev & 3u;
+    let curW = (flags & 1u) != 0u;
+    let allW = curW && ((flags & 4u) == 0u);
+    let packed = (ty << 16u) | tx;
+    let packedWater = packed | select(0u, 0x80000000u, allW);
+    let quarter = sp.tile.z > 0.5;
+    let wStep = select(4u, 1u, quarter);
+    if (!wetOnly) {
+      if (curW) {
+        let rOld = atomicAdd(&indirect[4], wStep);
+        waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
+      } else if (prevW != 0u) {
+        let cOld = atomicAdd(&indirect[12], wStep);
+        clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
+      }
+    }
+
+    let prevWet = (prev >> 2u) & 1u;
+    let curWet = (flags & 2u) != 0u;
+    let wetStep = select(1u, 4u, scaleWetHalf);
+    if (curWet) {
+      let wOld = atomicAdd(&indirect[16], wetStep);
+      wetTiles[select(wOld, wOld >> 2u, scaleWetHalf)] = packed;
+      let _dOld = atomicAdd(&indirect[25], 1u);
+    } else if (prevWet != 0u) {
+      let cwOld = atomicAdd(&indirect[20], wetStep);
+      clearWetTiles[select(cwOld, cwOld >> 2u, scaleWetHalf)] = packed;
+    }
+
+    if ((curW || curWet) && sp.hiz.w > 0.5) {
+      let hizWgX = (u32(sp.hiz.x) + 7u) >> 3u;
+      atomicStore(&indirect[0], hizWgX);
+    }
+
+    let nextW = ((prevW & 1u) << 1u) | select(0u, 1u, curW);
+    let nextWet = select(0u, 4u, curWet);
+    tileState[tileIdx] = nextW | nextWet;
+`;
+
+/**
+ * Builds the 16x16 active/transition tile classifier WGSL (`csClassifyTiles`).
+ * When `useSubgroups` is true (requires `subgroups` with `subgroupMinSize >= 32`, Refs #4798),
+ * packs two independent 32-lane 16x16 tiles into each `(64, 1, 1)` workgroup (halving dispatch
+ * count along X), pipelines both vertical `textureGather` quads (ILP=2), and reduces `localBits`
+ * via `subgroupOr` / `subgroupShuffleXor` with zero `var<workgroup>`, zero `workgroupBarrier()`,
+ * and zero workgroup atomics.
+ */
+export function buildSsrClassifyWgsl(useSubgroups = false): string {
+  if (!useSubgroups) {
+    return /* wgsl */ `${SSR_CLASSIFY_HEADER_WGSL}
 var<workgroup> wgFlags: atomic<u32>;
 
 @compute @workgroup_size(8, 8, 1)
@@ -303,49 +379,164 @@ fn csClassifyTiles(
   workgroupBarrier();
 
   if (lidx == 0u && tx < tilesX && ty < tilesY) {
-    let flags = atomicLoad(&wgFlags);
-    let tileIdx = ty * tilesX + tx;
-    let prev = tileState[tileIdx];
-    let prevW = prev & 3u;
-    let curW = (flags & 1u) != 0u;
-    let allW = curW && ((flags & 4u) == 0u);
-    let packed = (ty << 16u) | tx;
-    let packedWater = packed | select(0u, 0x80000000u, allW);
-    let quarter = sp.tile.z > 0.5;
-    let wStep = select(4u, 1u, quarter);
-    if (!wetOnly) {
-      if (curW) {
-        let rOld = atomicAdd(&indirect[4], wStep);
-        waterTiles[select(rOld >> 2u, rOld, quarter)] = packedWater;
-      } else if (prevW != 0u) {
-        let cOld = atomicAdd(&indirect[12], wStep);
-        clearWaterTiles[select(cOld >> 2u, cOld, quarter)] = packed;
-      }
-    }
-
-    let prevWet = (prev >> 2u) & 1u;
-    let curWet = (flags & 2u) != 0u;
-    let wetStep = select(1u, 4u, scaleWetHalf);
-    if (curWet) {
-      let wOld = atomicAdd(&indirect[16], wetStep);
-      wetTiles[select(wOld, wOld >> 2u, scaleWetHalf)] = packed;
-      let _dOld = atomicAdd(&indirect[25], 1u);
-    } else if (prevWet != 0u) {
-      let cwOld = atomicAdd(&indirect[20], wetStep);
-      clearWetTiles[select(cwOld, cwOld >> 2u, scaleWetHalf)] = packed;
-    }
-
-    if ((curW || curWet) && sp.hiz.w > 0.5) {
-      let hizWgX = (u32(sp.hiz.x) + 7u) >> 3u;
-      atomicStore(&indirect[0], hizWgX);
-    }
-
-    let nextW = ((prevW & 1u) << 1u) | select(0u, 1u, curW);
-    let nextWet = select(0u, 4u, curWet);
-    tileState[tileIdx] = nextW | nextWet;
+    let flags = atomicLoad(&wgFlags);${SSR_CLASSIFY_COMMIT_WGSL}
   }
 }
 `;
+  }
+
+  return /* wgsl */ `enable subgroups;
+${SSR_CLASSIFY_HEADER_WGSL}
+// Two-tile-per-workgroup SIMD32+ classifier (64 threads = 2 independent 32-lane 16x16 tiles):
+// halves threadgroup dispatch count (7,220 vs 14,440 WGs at Retina 2429x1518), pipelines both
+// vertical textureGather quads per lane (ILP=2), and reduces via subgroupOr (SIMD32) or
+// 5-step subgroupShuffleXor (Wave64+) with zero shared memory and zero barrier stalls.
+@compute @workgroup_size(64, 1, 1)
+fn csClassifyTiles(
+  @builtin(workgroup_id) wid: vec3<u32>,
+  @builtin(local_invocation_index) lidx: u32,
+  @builtin(subgroup_invocation_id) sgId: u32,
+  @builtin(subgroup_size) sgSize: u32,
+) {
+  let sg = select(min(subgroupBroadcastFirst(lidx) >> 5u, 1u), sgId >> 5u, sgSize >= 64u);
+  let lane = sgId & 31u;
+  let lx = lane & 7u;
+  let ly = lane >> 3u;
+  let tx = wid.x * 2u + sg;
+  let ty = wid.y;
+  let tilesX = u32(sp.tile.x);
+  let tilesY = u32(sp.tile.y);
+  let outW = u32(sp.reflSize.x);
+  let outH = u32(sp.reflSize.y);
+  let sceneW = u32(sp.sceneSize.x);
+  let sceneH = u32(sp.sceneSize.y);
+  let maxScenePx = vec2<i32>(i32(sceneW) - 1, i32(sceneH) - 1);
+  let wetW = u32(sp.wetSize.x);
+  let wetH = u32(sp.wetSize.y);
+  let scaleWetHalf = wetW > tilesX * 8u;
+
+  var foundW = false;
+  var foundWet = false;
+  var hasDry = false;
+  let wantWet = sp.tile.w > 0.5;
+  let wetOnly = sp.tile.w > 1.5;
+
+  if (tx < tilesX && ty < tilesY) {
+    let bx = tx * 16u + lx * 2u;
+    let row0 = ly * 2u;
+    let row1 = row0 + 1u;
+    if (!wetOnly) {
+      let by0 = ty * 16u + row0 * 2u;
+      let by1 = ty * 16u + row1 * 2u;
+      if (outW == sceneW && outH == sceneH && bx + 1u < outW && by1 + 1u < outH) {
+        let gUv0 = vec2<f32>(f32(bx + 1u), f32(by0 + 1u)) * sp.sceneSize.zw;
+        let gUv1 = vec2<f32>(f32(bx + 1u), f32(by1 + 1u)) * sp.sceneSize.zw;
+        let wsA0 = textureGather(3, waterSurface, nearestSampler, gUv0);
+        let wsA1 = textureGather(3, waterSurface, nearestSampler, gUv1);
+        let hit0 = wsA0 > vec4<f32>(0.001);
+        let hit1 = wsA1 > vec4<f32>(0.001);
+        foundW = any(hit0) || any(hit1);
+        hasDry = !all(hit0) || !all(hit1);
+      } else {
+        for (var subY = 0u; subY < 2u; subY++) {
+          let by = ty * 16u + (row0 + subY) * 2u;
+          if (bx + 1u >= outW || by + 1u >= outH) {
+            hasDry = true;
+          }
+          for (var dy = 0u; dy < 2u; dy++) {
+            let py = by + dy;
+            if (py >= outH) {
+              continue;
+            }
+            for (var dx = 0u; dx < 2u; dx++) {
+              let px = bx + dx;
+              if (px >= outW) {
+                continue;
+              }
+              let uv = (vec2<f32>(f32(px), f32(py)) + vec2<f32>(0.5)) * sp.reflSize.zw;
+              let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+              if (textureLoad(waterSurface, scenePx, 0).a > 0.001) {
+                foundW = true;
+              } else {
+                hasDry = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (wantWet) {
+      if (!scaleWetHalf) {
+        let wx = tx * 8u + lx;
+        let wy0 = ty * 8u + row0;
+        let wy1 = ty * 8u + row1;
+        if (wx < wetW && wy0 < wetH) {
+          let uv0 = (vec2<f32>(f32(wx), f32(wy0)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+          let scenePx0 = clamp(vec2<i32>(uv0 * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+          let nr0 = textureLoad(normalRoughness, scenePx0, 0);
+          if (nr0.a > 0.01 && nr0.b <= sp.trace.z) {
+            foundWet = true;
+          }
+        }
+        if (wx < wetW && wy1 < wetH) {
+          let uv1 = (vec2<f32>(f32(wx), f32(wy1)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+          let scenePx1 = clamp(vec2<i32>(uv1 * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+          let nr1 = textureLoad(normalRoughness, scenePx1, 0);
+          if (nr1.a > 0.01 && nr1.b <= sp.trace.z) {
+            foundWet = true;
+          }
+        }
+      } else {
+        for (var subY = 0u; subY < 2u; subY++) {
+          let wby = ty * 16u + (row0 + subY) * 2u;
+          for (var dy = 0u; dy < 2u; dy++) {
+            let wy = wby + dy;
+            if (wy >= wetH) {
+              continue;
+            }
+            for (var dx = 0u; dx < 2u; dx++) {
+              let wx = bx + dx;
+              if (wx >= wetW) {
+                continue;
+              }
+              let uv = (vec2<f32>(f32(wx), f32(wy)) + vec2<f32>(0.5)) * sp.wetSize.zw;
+              let scenePx = clamp(vec2<i32>(uv * sp.sceneSize.xy), vec2<i32>(0), maxScenePx);
+              let nr = textureLoad(normalRoughness, scenePx, 0);
+              if (nr.a > 0.01 && nr.b <= sp.trace.z) {
+                foundWet = true;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  let localBits = u32(foundW) | (u32(foundWet) << 1u) | (u32(hasDry) << 2u);
+  var flags: u32 = 0u;
+  if (sgSize == 32u) {
+    flags = subgroupOr(localBits);
+  } else {
+    var b = localBits;
+    b = b | subgroupShuffleXor(b, 1u);
+    b = b | subgroupShuffleXor(b, 2u);
+    b = b | subgroupShuffleXor(b, 4u);
+    b = b | subgroupShuffleXor(b, 8u);
+    b = b | subgroupShuffleXor(b, 16u);
+    flags = b;
+  }
+
+  if (lane == 0u && tx < tilesX && ty < tilesY) {${SSR_CLASSIFY_COMMIT_WGSL}
+  }
+}
+`;
+}
+
+/** Tile classifier building compact 16x16 active & transition-clear lists for indirect dispatch. */
+export const SSR_CLASSIFY_WGSL = buildSsrClassifyWgsl(false);
+/** Zero-barrier SIMD32+ subgroup tile classifier (`enable subgroups;`, Refs #4798). */
+export const SSR_CLASSIFY_SUBGROUP_WGSL = buildSsrClassifyWgsl(true);
 
 /** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
 const SSR_RESOLVE_BODY_WGSL = /* wgsl */ `
@@ -1031,9 +1222,13 @@ export class SsrEngine {
   readonly #classifyLayout: GPUBindGroupLayout;
   readonly #classifyPipe: GPUComputePipeline;
   readonly #ssrLayout: GPUBindGroupLayout;
+  readonly #wetFormat: HdrRgbStorageFormat;
+  readonly #wetLayout: GPUBindGroupLayout;
   readonly #tileReadLayout: GPUBindGroupLayout;
   readonly #ssrMod: GPUShaderModule;
   readonly #ssrPipeLayout: GPUPipelineLayout;
+  readonly #wetMod: GPUShaderModule;
+  readonly #wetPipeLayout: GPUPipelineLayout;
   readonly #ssrSpecPipes = new Map<number, GPUComputePipeline>();
   readonly #ssrSpecPending = new Set<number>();
   readonly #waterPipe: GPUComputePipeline;
@@ -1063,6 +1258,7 @@ export class SsrEngine {
   #hasUploadedResolveParams = false;
   #lastUploadedBytes = 0;
   #usingF16 = false;
+  #usingSubgroupClassify = false;
   readonly #wetFlagBuf: GPUBuffer;
   readonly #wetFlagStaging: GPUBuffer;
   readonly #indirectBuf: GPUBuffer;
@@ -1274,10 +1470,6 @@ export class SsrEngine {
         compute: { module: hizMod, entryPoint: 'csHiZQuarter' },
       });
 
-      const classifyMod = device.createShaderModule({
-        label: 'reflections.classify',
-        code: SSR_CLASSIFY_WGSL,
-      });
       this.#classifyLayout = device.createBindGroupLayout({
         label: 'reflections.classify',
         entries: [
@@ -1297,41 +1489,64 @@ export class SsrEngine {
           },
         ],
       });
-      this.#classifyPipe = device.createComputePipeline({
-        label: 'reflections.classify',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [this.#classifyLayout] }),
-        compute: { module: classifyMod, entryPoint: 'csClassifyTiles' },
+      const classifyPipeLayout = device.createPipelineLayout({
+        bindGroupLayouts: [this.#classifyLayout],
       });
+      const buildClassifyPipe = (useSubgroups: boolean): GPUComputePipeline => {
+        const mod = device.createShaderModule({
+          label: useSubgroups ? 'reflections.classify.subgroups' : 'reflections.classify',
+          code: useSubgroups ? SSR_CLASSIFY_SUBGROUP_WGSL : SSR_CLASSIFY_WGSL,
+        });
+        return device.createComputePipeline({
+          label: useSubgroups ? 'reflections.classify.subgroups' : 'reflections.classify',
+          layout: classifyPipeLayout,
+          compute: { module: mod, entryPoint: 'csClassifyTiles' },
+        });
+      };
+      const wantsSubgroupClassify = deviceSupportsSubgroup32(device);
+      if (wantsSubgroupClassify) {
+        try {
+          this.#classifyPipe = buildClassifyPipe(true);
+          this.#usingSubgroupClassify = true;
+        } catch {
+          this.#classifyPipe = buildClassifyPipe(false);
+          this.#usingSubgroupClassify = false;
+        }
+      } else {
+        this.#classifyPipe = buildClassifyPipe(false);
+        this.#usingSubgroupClassify = false;
+      }
 
+      const ssrLayoutEntries = (format: GPUTextureFormat): GPUBindGroupLayoutEntry[] => [
+        { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
+        {
+          binding: 4,
+          visibility: stageCompute,
+          texture: { sampleType: 'unfilterable-float' },
+        },
+        { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
+        {
+          binding: 6,
+          visibility: stageCompute,
+          texture: { sampleType: 'unfilterable-float' },
+        },
+        { binding: 7, visibility: stageCompute, texture: { sampleType: 'float' } },
+        { binding: 8, visibility: stageCompute, texture: { sampleType: 'float' } },
+        { binding: 9, visibility: stageCompute, sampler: { type: 'filtering' } },
+        { binding: 10, visibility: stageCompute, sampler: { type: 'filtering' } },
+        {
+          binding: 11,
+          visibility: stageCompute,
+          storageTexture: { access: 'write-only', format },
+        },
+        { binding: 12, visibility: stageCompute, buffer: { type: 'storage' } },
+      ];
       this.#ssrLayout = device.createBindGroupLayout({
         label: 'reflections.ssr',
-        entries: [
-          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
-          {
-            binding: 4,
-            visibility: stageCompute,
-            texture: { sampleType: 'unfilterable-float' },
-          },
-          { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
-          {
-            binding: 6,
-            visibility: stageCompute,
-            texture: { sampleType: 'unfilterable-float' },
-          },
-          { binding: 7, visibility: stageCompute, texture: { sampleType: 'float' } },
-          { binding: 8, visibility: stageCompute, texture: { sampleType: 'float' } },
-          { binding: 9, visibility: stageCompute, sampler: { type: 'filtering' } },
-          { binding: 10, visibility: stageCompute, sampler: { type: 'filtering' } },
-          {
-            binding: 11,
-            visibility: stageCompute,
-            storageTexture: { access: 'write-only', format: REFLECTION_FORMAT },
-          },
-          { binding: 12, visibility: stageCompute, buffer: { type: 'storage' } },
-        ],
+        entries: ssrLayoutEntries(REFLECTION_FORMAT),
       });
       this.#tileReadLayout = device.createBindGroupLayout({
         label: 'reflections.tileRead',
@@ -1385,27 +1600,12 @@ export class SsrEngine {
           layout: ssrPipeLayout,
           compute: { module: mod, entryPoint: 'csClearWaterTiles' },
         });
-        const opaquePipe = device.createComputePipeline({
-          label: 'reflections.wetOpaque',
-          layout: ssrPipeLayout,
-          compute: {
-            module: mod,
-            entryPoint: 'csWetOpaqueSsr',
-          },
-        });
-        const clearWetPipe = device.createComputePipeline({
-          label: 'reflections.clearWet',
-          layout: ssrPipeLayout,
-          compute: { module: mod, entryPoint: 'csClearWetTiles' },
-        });
         return {
           mod,
           waterPipe,
           waterQuarterPipe,
           waterCheckerPipe,
           clearWaterPipe,
-          opaquePipe,
-          clearWetPipe,
         };
       };
 
@@ -1432,9 +1632,59 @@ export class SsrEngine {
       this.#ssrSpecPipes.set((1 << 6) | 0, this.#waterQuarterPipe);
       this.#ssrSpecPipes.set((2 << 6) | 1, this.#waterCheckerPipe);
       this.#clearWaterPipe = built.clearWaterPipe;
-      this.#opaquePipe = built.opaquePipe;
+
+      const buildWetPipelines = (
+        fmt: HdrRgbStorageFormat,
+        wetLayout: GPUBindGroupLayout,
+        wetPipeLayout: GPUPipelineLayout,
+        wetMod: GPUShaderModule,
+      ) => ({
+        wetFormat: fmt,
+        wetLayout,
+        wetPipeLayout,
+        wetMod,
+        opaquePipe: device.createComputePipeline({
+          label: 'reflections.wetOpaque',
+          layout: wetPipeLayout,
+          compute: { module: wetMod, entryPoint: 'csWetOpaqueSsr' },
+        }),
+        clearWetPipe: device.createComputePipeline({
+          label: 'reflections.clearWet',
+          layout: wetPipeLayout,
+          compute: { module: wetMod, entryPoint: 'csClearWetTiles' },
+        }),
+      });
+
+      const preferredWetFormat = selectHdrRgbStorageFormat(device);
+      let builtWet: ReturnType<typeof buildWetPipelines>;
+      if (preferredWetFormat === 'rg11b10ufloat') {
+        try {
+          const wetLayout = device.createBindGroupLayout({
+            label: 'reflections.wetOpaque',
+            entries: ssrLayoutEntries('rg11b10ufloat'),
+          });
+          const wetPipeLayout = device.createPipelineLayout({
+            label: 'reflections.wetOpaque',
+            bindGroupLayouts: [wetLayout, this.#tileReadLayout],
+          });
+          const wetMod = device.createShaderModule({
+            label: 'reflections.wetOpaque',
+            code: buildSsrWgsl(usingF16, 'rg11b10ufloat'),
+          });
+          builtWet = buildWetPipelines('rg11b10ufloat', wetLayout, wetPipeLayout, wetMod);
+        } catch {
+          builtWet = buildWetPipelines('rgba16float', this.#ssrLayout, ssrPipeLayout, this.#ssrMod);
+        }
+      } else {
+        builtWet = buildWetPipelines('rgba16float', this.#ssrLayout, ssrPipeLayout, this.#ssrMod);
+      }
+      this.#wetFormat = builtWet.wetFormat;
+      this.#wetLayout = builtWet.wetLayout;
+      this.#wetPipeLayout = builtWet.wetPipeLayout;
+      this.#wetMod = builtWet.wetMod;
+      this.#opaquePipe = builtWet.opaquePipe;
       this.#ssrSpecPipes.set(3 << 6, this.#opaquePipe);
-      this.#clearWetPipe = built.clearWetPipe;
+      this.#clearWetPipe = builtWet.clearWetPipe;
 
       this.#resolveLayout = device.createBindGroupLayout({
         label: 'reflections.resolve',
@@ -1556,6 +1806,11 @@ export class SsrEngine {
 
   get wetOpaqueView(): GPUTextureView | null {
     return this.#wetView;
+  }
+
+  /** Storage/sampled format of `reflections.wetOpaque` (`rg11b10ufloat` on tier-1 GPUs). */
+  get wetOpaqueFormat(): HdrRgbStorageFormat {
+    return this.#wetFormat;
   }
 
   get retiredTextureCount(): number {
@@ -1719,7 +1974,7 @@ export class SsrEngine {
       nextWetTex = this.#device.createTexture({
         label: 'reflections.wetOpaque',
         size: { width: wetW, height: wetH },
-        format: REFLECTION_FORMAT,
+        format: this.#wetFormat,
         usage: texBindingStorage,
       });
       nextWetView = nextWetTex.createView();
@@ -1836,6 +2091,11 @@ export class SsrEngine {
   /** Telemetry mirror of `usingF16` (`false` after `destroy()` or on `f16 -> f32` fallback). */
   get lastUsedF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** True when `csClassifyTiles` uses the zero-barrier SIMD32+ subgroup reduction pipeline (#4798). */
+  get usingSubgroupClassify(): boolean {
+    return this.#usingSubgroupClassify;
   }
 
   /** Total uniform bytes uploaded by the most recent `prepare()` call (`0` when bit-identical). */
@@ -2055,10 +2315,10 @@ export class SsrEngine {
       refs[7] === opts.probeSampler;
 
     if (!sameBindings) {
-      const makeBg = (label: string, dst: GPUTextureView) =>
+      const makeBg = (label: string, dst: GPUTextureView, layout: GPUBindGroupLayout) =>
         this.#device.createBindGroup({
           label,
-          layout: this.#ssrLayout,
+          layout,
           entries: [
             { binding: 0, resource: { buffer: opts.frameUniforms } },
             { binding: 1, resource: { buffer: this.#ssrParamsBuf } },
@@ -2075,8 +2335,16 @@ export class SsrEngine {
             { binding: 12, resource: { buffer: this.#wetFlagBuf } },
           ],
         });
-      this.#waterBg = makeBg('reflections.water.bg', this.#rawView as GPUTextureView);
-      this.#opaqueBg = makeBg('reflections.wetOpaque.bg', this.#wetView as GPUTextureView);
+      this.#waterBg = makeBg(
+        'reflections.water.bg',
+        this.#rawView as GPUTextureView,
+        this.#ssrLayout,
+      );
+      this.#opaqueBg = makeBg(
+        'reflections.wetOpaque.bg',
+        this.#wetView as GPUTextureView,
+        this.#wetLayout,
+      );
       bd[0] = sceneW;
       bd[1] = sceneH;
       bd[2] = reflW;
@@ -2184,7 +2452,8 @@ export class SsrEngine {
     if (this.#destroyed || !this.#classifyBg) return;
     pass.setPipeline(this.#classifyPipe);
     pass.setBindGroup(0, this.#classifyBg);
-    pass.dispatchWorkgroups(this.#tilesX, this.#tilesY, 1);
+    const wgX = this.#usingSubgroupClassify ? Math.ceil(this.#tilesX / 2) : this.#tilesX;
+    pass.dispatchWorkgroups(wgX, this.#tilesY, 1);
   }
 
   #baselineWaterPipe(mode: 0 | 1 | 2, sameRes: boolean): GPUComputePipeline {
@@ -2221,6 +2490,8 @@ export class SsrEngine {
     label: string,
     entryPoint: string,
     constants: Record<string, number>,
+    pipeLayout: GPUPipelineLayout = this.#ssrPipeLayout,
+    shaderMod: GPUShaderModule = this.#ssrMod,
   ): GPUComputePipeline {
     const cached = this.#ssrSpecPipes.get(specKey);
     if (cached) return cached;
@@ -2232,9 +2503,9 @@ export class SsrEngine {
       void this.#device
         .createComputePipelineAsync({
           label,
-          layout: this.#ssrPipeLayout,
+          layout: pipeLayout,
           compute: {
-            module: this.#ssrMod,
+            module: shaderMod,
             entryPoint,
             constants,
           },
@@ -2310,10 +2581,10 @@ export class SsrEngine {
       {
         SSR_USE_SPEC: 1,
         SSR_HIZ_ENABLED: hizBit,
-        SSR_TEMPORAL: 0,
-        SSR_USE_WATER_DEPTH: 0,
         SSR_PROBE_ONLY: probeBit,
       },
+      this.#wetPipeLayout,
+      this.#wetMod,
     );
   }
 

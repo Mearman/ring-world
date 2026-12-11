@@ -220,7 +220,6 @@ export class SubsunGlintPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: { SG_HW_DEPTH: 0 },
             targets,
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
@@ -233,7 +232,6 @@ export class SubsunGlintPass implements RenderPass {
           fragment: {
             module,
             entryPoint: 'fs',
-            constants: { SG_HW_DEPTH: 1 },
             targets,
           },
           primitive: { topology: 'triangle-list', cullMode: 'none' },

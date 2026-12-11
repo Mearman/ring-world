@@ -124,7 +124,8 @@ describe('cylinderSkyLightAt', () => {
     expect(out.sunVisible).toBe(0);
     expect(out.skyLight).toBeCloseTo(CYLINDER_SKY_NIGHT_FLOOR, 12);
     expect(out.warmth).toBe(0);
-    expect(out.sunDirLocal).toEqual([0, 0, 1]);
+    // Straight down (CYLINDER_NIGHT_DIRECTION_SHARE): elevation-gated passes see night.
+    expect(out.sunDirLocal).toEqual([0, 0, -1]);
   });
 
   it('lights at noon exactly the strip-model landing patches, straight down', () => {
