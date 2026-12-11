@@ -598,6 +598,13 @@ struct OneillWindowEval {
 // Option B alternating land/window strips (bands >= 2, e.g. bands = 6 -> bandPairs = 3)
 // with beveled structural border mullions, armored glass Fresnel tint, and analytic external
 // 45-degree solar mirrors hinged at +W/2 reflecting sunlight onto the opposite land strips.
+// sourcesLit: the cylinder is lit by its own window source (?flags=cylinder-light-sources), and
+// mirror is that source's state (windowMirrorStateWgsl: x = beam tilt in radians, y = open in
+// [0, 1]). Then the mirror panel covers the window in proportion to open, so the glazing and the
+// stars beyond it show once the mirrors are shut, and its lit face is the admitted fraction
+// open * cos(tilt), 0 at the source's night; the frame steel loses its starlit floor. Otherwise
+// all three follow skyLight, the ring scheme's light at the camera, exactly as before (each choice
+// is a select whose false arm is the previous expression, so that path is unchanged).
 fn evalOneillWindowBand(
   dir: vec3<f32>,
   rc: f32,
@@ -613,6 +620,8 @@ fn evalOneillWindowBand(
   starCol: vec3<f32>,
   tintRGB: vec3<f32>,
   landCol: vec3<f32>,
+  sourcesLit: bool,
+  mirror: vec2<f32>,
 ) -> OneillWindowEval {
   let f = fract(sNorm);
   let scaled = f * bandPairs;
@@ -625,7 +634,10 @@ fn evalOneillWindowBand(
   let dEdgeMid = abs(phase - 0.5);
   let borderDist = min(dEdge0, dEdgeMid);
   let borderRib = 1.0 - smoothstep(0.015, 0.015 + dp, borderDist);
-  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * (0.38 + 0.62 * skyLight) + vec3<f32>(0.04, 0.05, 0.065));
+  // Under the sources, skyLight is the light the mirrors admit (night floor to 1), so the steel has
+  // no starlit floor of its own and darkens with the interior at the sources' night.
+  let ribLight = select(0.38 + 0.62 * skyLight, skyLight, sourcesLit);
+  let ribCol = vec3<f32>(0.34, 0.38, 0.44) * (starCol * ribLight + vec3<f32>(0.04, 0.05, 0.065));
 
   if (phase < 0.5) {
     // Land strip: subtle warm reflected bounce from the opposite 45-degree solar mirror + border collar.
@@ -671,13 +683,14 @@ fn evalOneillWindowBand(
       let mAA = clamp(tMirror * pixAng * 0.65, 0.004, 0.06);
       let inU = smoothstep(0.0, mAA, uPanel) * (1.0 - smoothstep(1.0 - mAA, 1.0, uPanel));
       let inV = 1.0 - smoothstep(1.0 - mAA, 1.0 + mAA, abs(vPanel));
-      mirrorCov = clamp(inU * inV, 0.0, 1.0);
+      let panelCov = clamp(inU * inV, 0.0, 1.0);
+      mirrorCov = select(panelCov, panelCov * mirror.y, sourcesLit);
       if (mirrorCov > 0.001) {
         let seamU = 1.0 - smoothstep(0.012, 0.012 + mAA * 2.0, abs(fract(uPanel * 10.0) - 0.5));
         let seamV = 1.0 - smoothstep(0.015, 0.015 + mAA * 2.0, abs(fract((vPanel * 0.5 + 0.5) * 4.0) - 0.5));
         let panelGrid = max(seamU, seamV) * 0.42;
         let mirrorSpec = clamp(0.50 + 0.50 * (-denom), 0.35, 1.0);
-        let dayBoost = 0.28 + 0.72 * clamp(skyLight, 0.0, 1.0);
+        let dayBoost = select(0.28 + 0.72 * clamp(skyLight, 0.0, 1.0), mirror.y * cos(mirror.x), sourcesLit);
         let metalTint = mix(vec3<f32>(0.94, 0.96, 1.0), starCol, 0.52);
         mirrorCol = metalTint * (2.15 * mirrorSpec * dayBoost * (1.0 - panelGrid)) +
           vec3<f32>(0.12, 0.15, 0.20) * panelGrid;

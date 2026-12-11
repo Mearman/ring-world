@@ -1,6 +1,7 @@
 // Node tests for a closed cylinder's sources as the shared frame light: the per-point LightSample against the source model on a grid, the window beam direction against the chord geometry computed independently, night, the packed light block read back through the WGSL twin, that the scheme functions (`lightAtInto`, `lightUniforms`) ignore `lightSources` entirely, and the selection between the two (`frameLightAtInto`, `frameDayFractionAt`).
 import {
   type AxialLine,
+  type CylinderLightSource,
   floorMod,
   LIGHT_BLOCK_FLOATS,
   type RingSpec,
@@ -11,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import {
   axialLineIrradiance,
   CYLINDER_LAMP_DAYLIGHT_W_M2,
+  CYLINDER_NIGHT_DIRECTION_SHARE,
   CYLINDER_SKY_NIGHT_FLOOR,
   createLightSample,
   cylinderSourceDayFraction,
@@ -26,6 +28,7 @@ import {
   sampleLightMirror,
   sunThroughWindowsIrradiance,
   type WindowMirrorState,
+  windowBeamCoverage,
   windowMirrorState,
   windowMirrorStateInto,
 } from '../index.ts';
@@ -78,8 +81,13 @@ describe('cylinderSourcesLightInto', () => {
       expect(Math.hypot(x, y, z)).toBeCloseTo(1, 12);
       expect(y).toBe(0);
       const model = sunThroughWindowsIrradiance(windows, TWO_PI * sNorm, timeS);
-      // A flat floor (normal +z) receives sunVisible * dot(N, L).
-      expect(out.sunVisible * z).toBeCloseTo(model, 12);
+      // A flat floor (normal +z) receives sunVisible * dot(N, L): the model exactly while the
+      // sources are lit; below the night share the direction sinks, so never more than the model.
+      if (out.sunVisible >= CYLINDER_NIGHT_DIRECTION_SHARE) {
+        expect(out.sunVisible * z).toBeCloseTo(model, 12);
+      } else {
+        expect(out.sunVisible * Math.max(z, 0)).toBeLessThanOrEqual(model + 1e-12);
+      }
       expect(out.sunVisible).toBeGreaterThanOrEqual(0);
       expect(out.sunVisible).toBeLessThanOrEqual(1);
       if (model > 0.3) lit++;
@@ -128,7 +136,12 @@ describe('cylinderSourcesLightInto', () => {
         axialLineIrradiance(lamp, RADIUS_M, timeS) / CYLINDER_LAMP_DAYLIGHT_W_M2,
         1,
       );
-      expect(out.sunDirLocal).toEqual([0, 0, 1]);
+      // Overhead while lit; below the night share it sinks toward straight down (the lamp has
+      // no lean, so it stays in the x-z plane on the spinward side).
+      if (level >= CYLINDER_NIGHT_DIRECTION_SHARE) expect(out.sunDirLocal).toEqual([0, 0, 1]);
+      else if (level === 0) expect(out.sunDirLocal).toEqual([0, 0, -1]);
+      else expect(out.sunDirLocal[0]).toBeGreaterThanOrEqual(0);
+      expect(Math.hypot(...out.sunDirLocal)).toBeCloseTo(1, 12);
       expect(out.sunVisible).toBeCloseTo(level, 12);
       expect(out.skyLight).toBeCloseTo(
         CYLINDER_SKY_NIGHT_FLOOR + (1 - CYLINDER_SKY_NIGHT_FLOOR) * level,
@@ -137,7 +150,7 @@ describe('cylinderSourcesLightInto', () => {
     }
   });
 
-  it('gives zero direct light and the night floor at night', () => {
+  it('gives zero direct light, the night floor and a light from below the horizon at night', () => {
     const out = createLightSample();
     for (const f of [0, 0.1, 0.2, 0.25, 0.75, 0.8, 0.99]) {
       const timeS = (f - windows.phase + 1) * DAY;
@@ -145,7 +158,8 @@ describe('cylinderSourcesLightInto', () => {
         cylinderSourcesLightInto([windows], RADIUS_M, (i + 0.5) / THETA_STEPS, timeS, out);
         expect(out.sunVisible).toBe(0);
         expect(out.skyLight).toBe(CYLINDER_SKY_NIGHT_FLOOR);
-        expect(out.sunDirLocal).toEqual([0, 0, 1]);
+        // Straight down, so passes that read night from the light's elevation see night.
+        expect(out.sunDirLocal).toEqual([0, 0, -1]);
       }
     }
   });
@@ -157,8 +171,98 @@ describe('cylinderSourcesLightInto', () => {
       const sum =
         sunThroughWindowsIrradiance(windows, TWO_PI * sNorm, timeS) +
         Math.min(axialLineIrradiance(lamp, RADIUS_M, timeS) / CYLINDER_LAMP_DAYLIGHT_W_M2, 1);
-      if (sum < 0.7) expect(out.sunVisible * out.sunDirLocal[2]).toBeCloseTo(sum, 12);
+      // Below the night share the direction sinks (never more light than the sum).
+      if (sum < 0.7 && out.sunVisible >= CYLINDER_NIGHT_DIRECTION_SHARE) {
+        expect(out.sunVisible * out.sunDirLocal[2]).toBeCloseTo(sum, 12);
+      } else if (sum < 0.7) {
+        expect(out.sunVisible * Math.max(out.sunDirLocal[2], 0)).toBeLessThanOrEqual(sum + 1e-12);
+      }
     }
+  });
+});
+
+describe('the light direction at the sources night', () => {
+  /** Game time at which `src` is at day fraction `f`. */
+  const at = (src: CylinderLightSource, f: number): number =>
+    floorMod(f - src.phase, 1) * src.dayLengthS;
+
+  it('points below the horizon with no direct light when the mirrors are shut or the lamp is off', () => {
+    const out = createLightSample();
+    const block = new Float32Array(LIGHT_BLOCK_FLOATS);
+    const gpu = createLightSample();
+    // A banded (window) cylinder and a lamp-lit one; both clocks share one night here.
+    for (const sources of [[windows], [lamp], [windows, lamp]]) {
+      for (const f of [0, 0.05, 0.1, 0.9, 0.95]) {
+        const timeS = at(sources[0] as CylinderLightSource, f);
+        cylinderSourcesUniforms(sources, RADIUS_M, timeS, block);
+        for (let i = 0; i < THETA_STEPS; i++) {
+          const sNorm = (i + 0.5) / THETA_STEPS;
+          cylinderSourcesLightInto(sources, RADIUS_M, sNorm, timeS, out);
+          expect(out.sunVisible, `f=${f}`).toBe(0);
+          expect(out.sunDirLocal, `f=${f}`).toEqual([0, 0, -1]);
+          expect(out.skyLight).toBe(CYLINDER_SKY_NIGHT_FLOOR);
+          // The packed block read the shader's way agrees.
+          sampleLightMirror(block, sNorm, 0, gpu);
+          expect(gpu.sunVisible).toBe(0);
+          expect(gpu.sunDirLocal).toEqual([0, 0, -1]);
+        }
+      }
+    }
+  });
+
+  it('leaves the lit direction exactly V / |V| at and above the night share, at the sources day', () => {
+    const out = createLightSample();
+    for (const sources of [[windows], [lamp], [windows, lamp]]) {
+      let lit = 0;
+      for (const { sNorm, timeS } of grid()) {
+        cylinderSourcesLightInto(sources, RADIUS_M, sNorm, timeS, out);
+        // The source vector, recomputed from the models: the flat-floor light is its z part.
+        let vx = 0;
+        let vz = 0;
+        for (const s of sources) {
+          if (s.kind === 'sun-through-windows') {
+            const st = windowMirrorState(s, timeS);
+            const cov = windowBeamCoverage(s, st, TWO_PI * sNorm);
+            vx -= Math.sin(st.tiltRad) * cov;
+            vz += Math.cos(st.tiltRad) * cov;
+          } else {
+            vz += Math.min(
+              axialLineIrradiance(s, RADIUS_M, timeS) / CYLINDER_LAMP_DAYLIGHT_W_M2,
+              1,
+            );
+          }
+        }
+        const len = Math.hypot(vx, vz);
+        if (len < CYLINDER_NIGHT_DIRECTION_SHARE) continue;
+        lit++;
+        expect(out.sunDirLocal[0]).toBeCloseTo(vx / len, 12);
+        expect(out.sunDirLocal[2]).toBeCloseTo(vz / len, 12);
+        expect(out.sunVisible).toBeCloseTo(Math.min(len, 1), 12);
+      }
+      expect(lit).toBeGreaterThan(0);
+    }
+  });
+
+  it('sinks continuously from the lit direction to straight down as the strength goes to 0', () => {
+    const out = createLightSample();
+    // The lamp's ramps cross the night share at dawn and dusk.
+    let prev: [number, number, number] | undefined;
+    let below = 0;
+    const steps = 40_000;
+    for (let k = 0; k <= steps; k++) {
+      const timeS = (k / steps) * DAY;
+      cylinderSourcesLightInto([lamp], RADIUS_M, 0.3, timeS, out);
+      const d = out.sunDirLocal;
+      expect(Math.hypot(...d)).toBeCloseTo(1, 12);
+      if (out.sunVisible > 0 && out.sunVisible < CYLINDER_NIGHT_DIRECTION_SHARE) below++;
+      if (out.sunVisible === 0) expect(d).toEqual([0, 0, -1]);
+      // No jump: one step of the lamp ramp turns the direction by a small angle.
+      if (prev !== undefined) {
+        expect(Math.hypot(d[0] - prev[0], d[2] - prev[2])).toBeLessThan(0.05);
+      }
+      prev = [d[0], d[1], d[2]];
+    }
+    expect(below).toBeGreaterThan(2);
   });
 });
 

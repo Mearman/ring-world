@@ -20,6 +20,7 @@ import { CYLINDER_LIGHT_SOURCES_FLAG } from '../sky/cylinder-sources.ts';
 import { frameLightAtInto } from '../sky/light-compat.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { composeWgsl } from '../wgsl/index.ts';
+import firelightBodyWgsl from './firelight.wgsl?raw';
 import {
   defaultShelterHearthHeightSampler,
   fillCameraBasisInto,
@@ -30,6 +31,7 @@ import {
   createShelterHearthPackResult,
   createShelterHearthScratch,
   resolveShelterHearthAirDensity,
+  SHELTER_HEARTH_FIRELIGHT_HDR_CAP,
   SHELTER_HEARTH_FLAG,
   SHELTER_HEARTH_HDR_CAP,
   SHELTER_HEARTH_INSTANCE_BYTES,
@@ -76,6 +78,14 @@ export function buildShelterHearthShaderWgsl(useF16 = false): string {
 export const SHELTER_HEARTH_SHADER_WGSL = buildShelterHearthShaderWgsl(false);
 export const SHELTER_HEARTH_SHADER_F16_WGSL = buildShelterHearthShaderWgsl(true);
 
+/** Composes deferred ground/rock firelight WGSL shared by `ShelterHearthPass` and `SignalFiresPass`. */
+export function buildShelterHearthFirelightShaderWgsl(): string {
+  return composeWgsl(FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, firelightBodyWgsl);
+}
+
+/** Full composed deferred firelight WGSL source (exported for static/unit/compile checks). */
+export const SHELTER_HEARTH_FIRELIGHT_SHADER_WGSL = buildShelterHearthFirelightShaderWgsl();
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -96,6 +106,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 export interface ShelterHearthPassOptions {
   readonly active?: boolean;
   readonly reducedMotion?: boolean;
+  readonly firelightEnabled?: boolean;
   readonly hearths?: readonly ShelterHearthSource[] | null;
   readonly heightSampler?: ShelterHearthHeightSampler;
   readonly packOptions?: ShelterHearthPackOptions;
@@ -123,14 +134,20 @@ export class ShelterHearthPass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
+  #firelightPipeline: GPURenderPipeline | null = null;
+  #firelightLayout: GPUBindGroupLayout | null = null;
   #uniformBuffer: GPUBuffer | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameBuffer: GPUBuffer | null = null;
+  #firelightBindGroup: GPUBindGroup | null = null;
+  #boundFirelightFrameBuffer: GPUBuffer | null = null;
+  #boundFirelightDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
 
   #active: boolean;
   #reducedMotion: boolean;
+  #firelightEnabled: boolean;
   #hearths: readonly ShelterHearthSource[] | null;
   #heightSampler: ShelterHearthHeightSampler;
   readonly #packOptsHigh: {
@@ -180,6 +197,7 @@ export class ShelterHearthPass implements RenderPass {
 
   readonly #stats: ShelterHearthPassStats = {
     drawCalls: 0,
+    firelightDrawCalls: 0,
     visibleCount: 0,
     vacuumMode: false,
     excludedOptionB: 0,
@@ -194,6 +212,7 @@ export class ShelterHearthPass implements RenderPass {
   constructor(options: ShelterHearthPassOptions = {}) {
     this.#active = options.active ?? true;
     this.#reducedMotion = options.reducedMotion ?? false;
+    this.#firelightEnabled = options.firelightEnabled ?? true;
     this.#hearths = options.hearths ?? null;
     this.#heightSampler = options.heightSampler ?? defaultShelterHearthHeightSampler;
     const baseOpts = options.packOptions;
@@ -234,6 +253,14 @@ export class ShelterHearthPass implements RenderPass {
 
   setReducedMotion(reduced: boolean): void {
     this.#reducedMotion = !!reduced;
+  }
+
+  get firelightEnabled(): boolean {
+    return this.#firelightEnabled;
+  }
+
+  setFirelightEnabled(enabled: boolean): void {
+    this.#firelightEnabled = !!enabled;
   }
 
   get usingF16(): boolean {
@@ -362,6 +389,77 @@ export class ShelterHearthPass implements RenderPass {
           : device.createRenderPipeline(desc);
       if (token !== this.#initToken) return;
 
+      const firelightLayout = device.createBindGroupLayout({
+        label: 'shelter-hearth.firelight.bgl',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+          {
+            binding: 3,
+            visibility: GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const firelightPipelineLayout = device.createPipelineLayout({
+        label: 'shelter-hearth.firelight.layout',
+        bindGroupLayouts: [firelightLayout],
+      });
+      const firelightModule = device.createShaderModule({
+        label: 'shelter-hearth.firelight.shader',
+        code: SHELTER_HEARTH_FIRELIGHT_SHADER_WGSL,
+      });
+      const firelightDesc: GPURenderPipelineDescriptor = {
+        label: 'shelter-hearth.firelight.pipeline',
+        layout: firelightPipelineLayout,
+        vertex: { module: firelightModule, entryPoint: 'vsFirelight' },
+        fragment: {
+          module: firelightModule,
+          entryPoint: 'fsFirelight',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  operation: 'add',
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+                alpha: {
+                  operation: 'add',
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'always',
+        },
+      };
+      const firelightPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(firelightDesc)
+          : device.createRenderPipeline(firelightDesc);
+      if (token !== this.#initToken) return;
+
       uniformBuffer = device.createBuffer({
         label: 'shelter-hearth.uniforms',
         size: SHELTER_HEARTH_UNIFORM_BYTES,
@@ -381,6 +479,8 @@ export class ShelterHearthPass implements RenderPass {
 
       this.#layout = layout;
       this.#pipeline = pipeline;
+      this.#firelightLayout = firelightLayout;
+      this.#firelightPipeline = firelightPipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#usingF16 = useF16;
@@ -494,7 +594,11 @@ export class ShelterHearthPass implements RenderPass {
     const skyLight =
       this.#skyLightOverride !== null
         ? this.#skyLightOverride
-        : clamp(this.#lightSample.skyLight, 0.04, 1.5);
+        : clamp(this.#lightSample.skyLight, 0.02, 1.5);
+    const sunVisible =
+      this.#skyLightOverride !== null
+        ? smoothstep(0.22, 0.72, this.#skyLightOverride)
+        : clamp(this.#lightSample.sunVisible, 0, 1);
 
     const starRgb = ring.star?.colorRGB;
     const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.72, 1.25) : 1;
@@ -540,6 +644,10 @@ export class ShelterHearthPass implements RenderPass {
     u[17] = camH;
     u[18] = ring.radiusM;
     u[19] = airDensity;
+    u[20] = ctx.quality === 'low' ? 0 : 1;
+    u[21] = this.#firelightEnabled ? 1 : 0;
+    u[22] = SHELTER_HEARTH_FIRELIGHT_HDR_CAP;
+    u[23] = sunVisible;
 
     let uploadedBytes = 0;
     let uniformChanged = !this.#hasUploadedUniforms;
@@ -600,6 +708,35 @@ export class ShelterHearthPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
+    const canDrawFirelight = Boolean(
+      this.#firelightEnabled &&
+        this.#firelightPipeline &&
+        this.#firelightLayout &&
+        ctx.depthView &&
+        (!canCoalesce || shared?.hasReadOnlyDepth),
+    );
+    if (
+      canDrawFirelight &&
+      this.#firelightLayout &&
+      ctx.depthView &&
+      (!this.#firelightBindGroup ||
+        this.#boundFirelightFrameBuffer !== ctx.frameUniforms ||
+        this.#boundFirelightDepthView !== ctx.depthView)
+    ) {
+      this.#firelightBindGroup = device.createBindGroup({
+        label: 'shelter-hearth.firelight.bg',
+        layout: this.#firelightLayout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: uniformBuf } },
+          { binding: 2, resource: { buffer: instanceBuf } },
+          { binding: 3, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFirelightFrameBuffer = ctx.frameUniforms;
+      this.#boundFirelightDepthView = ctx.depthView;
+    }
+
     if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
@@ -608,10 +745,15 @@ export class ShelterHearthPass implements RenderPass {
         ctx.width,
         ctx.height,
       );
+      if (canDrawFirelight && this.#firelightPipeline && this.#firelightBindGroup) {
+        shared.encoder.setPipeline(this.#firelightPipeline);
+        shared.encoder.setBindGroup(0, this.#firelightBindGroup);
+        shared.encoder.draw(SHELTER_HEARTH_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
+      }
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(SHELTER_HEARTH_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
-      this.#recordDraw(packed, true, uploadedBytes);
+      this.#recordDraw(packed, true, uploadedBytes, canDrawFirelight);
       return;
     }
 
@@ -627,6 +769,11 @@ export class ShelterHearthPass implements RenderPass {
         ctx.width,
         ctx.height,
       );
+      if (canDrawFirelight && this.#firelightPipeline && this.#firelightBindGroup) {
+        pass.setPipeline(this.#firelightPipeline);
+        pass.setBindGroup(0, this.#firelightBindGroup);
+        pass.draw(SHELTER_HEARTH_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
+      }
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(SHELTER_HEARTH_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
@@ -639,7 +786,7 @@ export class ShelterHearthPass implements RenderPass {
       }
     }
 
-    this.#recordDraw(packed, false, uploadedBytes);
+    this.#recordDraw(packed, false, uploadedBytes, canDrawFirelight);
   }
 
   destroy(): void {
@@ -655,6 +802,7 @@ export class ShelterHearthPass implements RenderPass {
     this.#lastUploadedInstanceCount = -1;
     this.lastUploadedBytes = 0;
     this.#stats.drawCalls = 0;
+    this.#stats.firelightDrawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.vacuumMode = false;
     this.#stats.excludedOptionB = 0;
@@ -676,8 +824,10 @@ export class ShelterHearthPass implements RenderPass {
     },
     coalesced: boolean,
     uploadedBytes: number,
+    drewFirelight: boolean,
   ): void {
-    this.#stats.drawCalls = 1;
+    this.#stats.firelightDrawCalls = drewFirelight ? 1 : 0;
+    this.#stats.drawCalls = drewFirelight ? 2 : 1;
     this.#stats.visibleCount = packed.visibleCount;
     this.#stats.vacuumMode = packed.vacuumMode;
     this.#stats.excludedOptionB = packed.excludedOptionB;
@@ -698,6 +848,7 @@ export class ShelterHearthPass implements RenderPass {
   ): void {
     this.lastUploadedBytes = 0;
     this.#stats.drawCalls = 0;
+    this.#stats.firelightDrawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.vacuumMode = vacuumMode;
     this.#stats.excludedOptionB = excludedOptionB;
@@ -715,8 +866,13 @@ export class ShelterHearthPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameBuffer = null;
+    this.#firelightBindGroup = null;
+    this.#boundFirelightFrameBuffer = null;
+    this.#boundFirelightDepthView = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#firelightPipeline = null;
+    this.#firelightLayout = null;
   }
 }
 
