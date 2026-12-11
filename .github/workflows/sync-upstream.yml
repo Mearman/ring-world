@@ -77,7 +77,8 @@ jobs:
             git commit --no-edit
           fi
           git push origin "$branch"
-          url="$(gh pr create --base main --head "$branch" \
+          # In a fork gh targets the parent repository unless told otherwise.
+          url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title "chore: merge upstream at $(git rev-parse --short=12 upstream/main)" \
             --body "Merges upstream main. README.md conflicted on the generated flags count, so its table was regenerated from the merged code.")"
           # The label goes on through REST: gh's own label lookup does not find it with this token.
