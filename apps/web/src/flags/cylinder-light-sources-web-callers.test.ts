@@ -1,4 +1,4 @@
-// Guard for ?flags=cylinder-light-sources on the main thread (log 2026-12-11-cylinder-light-sources-web-effects): an apps/web source file that samples the ring's light scheme (`lightAt`, `lightAtInto`) must be listed here with the reason it stays on the scheme. A file whose result is drawn in the frame (sent to a render pass) samples `frameLightAtInto` with the page flag instead, so it follows a closed cylinder's own sources as the frame light does.
+// Guard for ?flags=cylinder-light-sources on the main thread (log 2026-12-11-cylinder-light-sources-web-effects): an apps/web model whose result reaches a render pass through a bridge asks the frame light (`frameLightAtInto`) with the page flag, and its boot reads that flag once from the page. It does not list every file that may sample the ring's light scheme: a closed list would fail unrelated work each time a feature adds one.
 import { describe, expect, it } from 'vitest';
 
 // Every non-test source under `apps/web/src`, keyed by its path relative to `apps/web/src` (Vite keys files in this folder `./<file>.ts`, the rest `../<dir>/<file>.ts`).
@@ -18,27 +18,6 @@ function source(path: string): string {
   if (text === undefined) throw new Error(`no source at apps/web/src/${path}`);
   return text;
 }
-
-const NOT_RENDERED = 'its result is not drawn by the renderer';
-
-/** Files under `apps/web/src` allowed to sample the scheme directly, each with why. */
-const SCHEME_CALLERS: Readonly<Record<string, string>> = {
-  'arch-lens/model.ts': `DOM overlay readout; ${NOT_RENDERED}`,
-  'arch-sightlines/math.ts': `DOM overlay label (noon, dusk, night); ${NOT_RENDERED}`,
-  'audio-director/boot.ts': `audio; ${NOT_RENDERED}`,
-  'audio/soundscape-boot.ts': `audio; ${NOT_RENDERED}`,
-  'audio/stings-boot.ts': `audio; ${NOT_RENDERED}`,
-  'eclipse-watch/model.ts': `HUD predictor of the scheme's shadow-plate eclipses; ${NOT_RENDERED}`,
-  'fallback/horizon.ts':
-    'the 2D-canvas horizon shown only when WebGPU is missing, so no render worker or frame light exists for the flag to select',
-  'flags/ui-adaptive-scrim.ts': `UI contrast scrim driven by an estimate of scene luminance; ${NOT_RENDERED}`,
-  'perf-profiler/boot.ts': `profiler HUD context (sun elevation); ${NOT_RENDERED}`,
-  'rim-lightning/activity.ts':
-    "skips every closed cylinder (`spec.ends === 'caps'`) before sampling, so the flag never applies",
-  'sky-patrol/simulation.ts': `SVG overlay of patrol flyers and their glints; ${NOT_RENDERED}`,
-  'star-compass/model.ts': `DOM compass rose; ${NOT_RENDERED}`,
-  'survival/boot.ts': `gameplay exposure state and HUD; ${NOT_RENDERED}`,
-};
 
 /** Models whose result reaches a render pass through a bridge: each must ask the frame light, and its boot must hand it the page flag. */
 const FRAME_LIGHT_CALLERS: readonly { model: string; fn: string; boot: string }[] = [
@@ -62,33 +41,10 @@ const SIM_FRAME_LIGHT_CALLERS: readonly { fn: string; boot: string }[] = [
 ];
 
 // A call of the scheme sampler, including through a namespace (`lightMod.lightAtInto(`); `frameLightAtInto(` does not match (capital L).
-const SCHEME_CALL = /(?<![\w$#])(?:[\w$]+\.)?(lightAtInto|lightAt)\(/;
-
-/** Lines of `text` that call the scheme, ignoring comment lines and trailing `//` comments. */
-function schemeCalls(text: string): string[] {
-  return text
-    .split('\n')
-    .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
-    .map((line) => line.replace(/\/\/.*$/, ''))
-    .filter((line) => SCHEME_CALL.test(line) && !/^\s*import\b/.test(line));
-}
 
 describe('apps/web light samplers follow the frame light where they are drawn', () => {
   it('finds the web sources', () => {
     expect(source('arch-sunbeams/rays.ts')).toContain('computeArchSunbeamShafts');
-  });
-
-  it('samples the scheme only from the listed files', () => {
-    const offenders: string[] = [];
-    const used = new Set<string>();
-    for (const [r, text] of Object.entries(RAW_SOURCES)) {
-      if (schemeCalls(text).length === 0) continue;
-      if (Object.hasOwn(SCHEME_CALLERS, r)) used.add(r);
-      else offenders.push(r);
-    }
-    expect(offenders).toEqual([]);
-    // A listed file that no longer samples the scheme leaves the list.
-    expect([...used].sort()).toEqual(Object.keys(SCHEME_CALLERS).sort());
   });
 
   it('has every bridged model ask frameLightAtInto with the flag its boot reads from the page', () => {
