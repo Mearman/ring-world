@@ -14,7 +14,8 @@ const SCHEME_CALLERS: Readonly<Record<string, string>> = {
   'fauna/state.ts': `fauna behaviour (night and twilight states); ${NOT_RENDERED}`,
   'survival/system.ts': `gameplay exposure state; ${NOT_RENDERED}`,
   'thermals/field.ts': `soaring lift and its variometer HUD; ${NOT_RENDERED}`,
-  'vista-hunts/check.ts': 'the shared daily vista hunt: whether a subject is sunlit must come out identical for every player, so a local render flag must not change it',
+  'vista-hunts/check.ts':
+    'the shared daily vista hunt: whether a subject is sunlit must come out identical for every player, so a local render flag must not change it',
   'weather-terminator/field.ts': `microclimate for the HUD and audio captions (its render bridge sends only the repaired-segment mask); ${NOT_RENDERED}`,
 };
 
