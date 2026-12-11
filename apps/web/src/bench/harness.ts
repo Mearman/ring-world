@@ -63,6 +63,16 @@ export function runBench(
 
   const promise = (async (): Promise<BenchResult> => {
     const t0 = performance.now();
+    // TEMP DIAG
+    const diag: string[] = [];
+    const dnow = () => (performance.now() - t0).toFixed(0);
+    const offRingDiag = app.onRingChange?.((n) => diag.push(`${dnow()} ring ${n.toClass} spawnH=${n.spawn.h}`));
+    if (offRingDiag) cleanupFns.push(offRingDiag);
+    const sampler = setInterval(() => {
+      const v = app.readLiveView?.();
+      if (v) diag.push(`${dnow()} view h=${v.pos.h.toFixed(0)} s=${v.pos.s.toFixed(0)} u=${v.pos.u.toFixed(0)} yaw=${v.look[0].toFixed(2)} mode=${v.mode}`);
+    }, 1000);
+    cleanupFns.push(() => clearInterval(sampler));
     try {
       const ok = await raceAbort(app.started, ac.signal);
       throwIfStopped();
@@ -73,6 +83,7 @@ export function runBench(
       const firstFrameMs = await waitFirstFrame(app.firstFrame, firstFrameTimeoutMs, ac.signal);
       throwIfStopped();
       if (firstFrameMs !== null) collector.recordFirstFrame(firstFrameMs);
+      diag.push(`${dnow()} firstFrame=${firstFrameMs}`);
 
       app.setQuality(scene.quality);
 
@@ -90,7 +101,7 @@ export function runBench(
         const timer = setTimeout(() => {
           ac.signal.removeEventListener('abort', onAbort);
           offDone();
-          reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone`));
+          reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone DIAG ${diag.join(' | ')}`));
         }, durationMs + pathSlackMs);
         const offDone = sim.on('pathDone', () => {
           clearTimeout(timer);
@@ -106,6 +117,7 @@ export function runBench(
         });
       });
 
+      diag.push(`${dnow()} followPath sent ring=${app.spec?.ringClass} gen=${app.spec?.generator} C=${app.spec?.circumferenceM}`);
       sim.send({
         v: 1,
         type: 'followPath',

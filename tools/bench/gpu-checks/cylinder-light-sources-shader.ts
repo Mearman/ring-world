@@ -144,7 +144,7 @@ const gpuCheck: GpuCheckSpec = {
     skyScene('cylinder-sources-banded-hero-m1', 'island-three-banded', 'high', ['no-atmo-hifi']),
     skyScene('cylinder-sources-banded-laptop-m1', 'island-three-banded', 'low', ['no-atmo-hifi']),
   ],
-  screenshots: [...openReferenceShots, ...openBaseShots, ...cylinderShots],
+  screenshots: process.env.DIAG_NOSHOTS ? [] : [...openReferenceShots, ...openBaseShots, ...cylinderShots],
 };
 
 export default gpuCheck;
