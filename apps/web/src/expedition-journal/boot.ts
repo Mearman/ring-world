@@ -1,9 +1,9 @@
 // Lazy-loaded Live Explorer Odometer, Journey Milestones, Auto-Stamped Field Log & Shareable Travelogue (`?flags=expedition-journal`, #3540, v2 #3927, v3).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
-import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import { addressPath } from '../base-path.ts';
 import { addressFromView } from '../world.ts';
 import { createJournalLiveEventTracker, JOURNAL_LIVE_EVENTS } from './live-hooks.ts';
 import {
@@ -903,7 +903,7 @@ function mountJournalDom(
     const stampHabitatEl = doc.createElement('span');
     stampHabitatEl.className = 'aw-ej-stamp-chip';
     stampHabitatEl.dataset.journalStamp = 'habitat';
-    stampHabitatEl.textContent = 'Open Ring';
+    stampHabitatEl.textContent = 'Ringworld';
     const stampStripEl = doc.createElement('span');
     stampStripEl.className = 'aw-ej-stamp-chip aw-ej-stamp-chip--strip';
     stampStripEl.dataset.journalStamp = 'strip';
@@ -1509,7 +1509,7 @@ export function attachExpeditionJournal(
           look: sample.look,
           timeS: sample.timeS,
         });
-        return `${origin}${formatAddress(addr)}`;
+        return `${origin}${addressPath(addr)}`;
       } catch {
         // Fall through to current window location.
       }
