@@ -752,6 +752,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(sL.z, 0.0));
       surfaceCov = bandCov;
       if (isCapped && bandPairs >= 0.5) {
+        // Under the cylinder sources with a window source packed, the window strips follow its
+        // mirrors (open fraction and tilt), not the ring scheme's clock.
+        let winSourcesLit = SKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0;
+        var winMirror = vec2<f32>(0.0);
+        if (winSourcesLit) {
+          winMirror = windowMirrorStateWgsl(sky.cylWin.y, sky.cylWin.z, sky.cylWin.w, sky.cylClock.x);
+        }
         var winEval = evalOneillWindowBand(
           dir,
           rc,
@@ -767,6 +774,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           starCol,
           tintRGB,
           vec3<f32>(surfaceCol),
+          winSourcesLit,
+          winMirror,
         );
         winEval.col = sanitizeSkyF16Rgb(winEval.col, 1024.0);
         surfaceCol = vec3<hf>(winEval.col);
@@ -979,10 +988,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         glare = gTint * gAmt;
       }
     }
-  } else if (SKY_CYL_SOURCES == 0u || sky.cylLamp.x <= 0.0) {
+  } else if (SKY_CYL_SOURCES == 0u || (sky.cylLamp.x <= 0.0 && sky.cylWin.x < 2.0)) {
     // Scheme C: Artificial light (frame constants hoisted to uniforms). Skipped for a closed
-    // cylinder lit by its own axial lamp: the lamp line (section 5b) is its light source, so the
-    // scheme's hoop or track sun would be a second one; sunCos and glare keep their zero start.
+    // cylinder lit by its own sources (an axial lamp, whose line section 5b draws, or a window
+    // source): the scheme's hoop or track sun would be a light that is not there; sunCos and glare
+    // keep their zero start.
     let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
     let light1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
     let light2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);

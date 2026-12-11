@@ -581,9 +581,10 @@ fn hskyEvalStar(
       gAmt = (gCore + 0.011 / (ang + 0.011)) * glareBase * select(1.0, 0.25, hitWall || hitRing);
     }
     glare = mix(starCol, fvec3(1.0, 0.58, 0.28), ff16(lowWarm * 0.55)) * ff16(min(gAmt, 4.0));
-  } else if (HSKY_CYL_SOURCES == 0u || sky.cylLamp.x <= 0.0) {
-    // Scheme C's own source (hoop or track sun). Skipped for a closed cylinder lit by its own axial
-    // lamp, whose line is drawn after this as its light source; col and glare keep their values.
+  } else if (HSKY_CYL_SOURCES == 0u || (sky.cylLamp.x <= 0.0 && sky.cylWin.x < 2.0)) {
+    // Scheme C's own source (hoop or track sun). Skipped for a closed cylinder lit by its own
+    // sources (an axial lamp, whose line is drawn after this, or a window source), where it would be
+    // a light that is not there; col and glare keep their values.
     let useFrameLight = frame.light[0].y > 0.0;
     let l1 = select(sky.fallback1, frame.light[1], useFrameLight);
     let l2 = select(sky.fallback2, frame.light[2], useFrameLight);
@@ -889,6 +890,13 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
         if (fract(fract(sNorm) * bandPairs) < 0.5) {
           landCol = hskyShadeInnerArch(dir, pixAng, tRing, ringUNorm, isVacuum, tau2, qx, qz, sNorm);
         }
+        // Under the cylinder sources with a window source packed, the window strips follow its
+        // mirrors (open fraction and tilt), not the ring scheme's clock.
+        let winSourcesLit = HSKY_CYL_SOURCES != 0u && sky.cylWin.x >= 2.0;
+        var winMirror = vec2<f32>(0.0);
+        if (winSourcesLit) {
+          winMirror = windowMirrorStateWgsl(sky.cylWin.y, sky.cylWin.z, sky.cylWin.w, sky.cylClock.x);
+        }
         let winEval = evalOneillWindowBand(
           dir,
           rc,
@@ -904,6 +912,8 @@ fn hskyFsGeneral(dir: vec3<f32>, pixAng: f32, ringScale: vec2<f32>) -> vec4<f32>
           sky.starInfo.xyz,
           sky.atmos.xyz,
           vec3<f32>(landCol),
+          winSourcesLit,
+          winMirror,
         );
         shaded = hifiToF16Rgb(winEval.col);
         surfaceCov = bandCov * winEval.cov;

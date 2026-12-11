@@ -10,11 +10,11 @@ owns:
   - packages/render/src/sky/cylinder-sources.browser.test.ts
   - packages/render/src/sky/cylinder-sources-wgsl.browser.test.ts
   - packages/render/src/sky/pass.ts           # packing, pipeline variants, render-flags hook only
-  - packages/render/src/sky/sky.wgsl          # SKY_CYL_SOURCES branch and lamp line only
-  - packages/render/src/sky/oneill.ts         # cylinderDayClock phase units only
+  - packages/render/src/sky/sky.wgsl          # SKY_CYL_SOURCES branch, lamp line and the window band's mirror state only
+  - packages/render/src/sky/oneill.ts         # cylinderDayClock phase units and evalOneillWindowBand's mirror state only
   - packages/render/src/sky/oneill.test.ts    # cylinderDayClock tests only
   - packages/render/src/atmosphere-hifi/hifi-sky-pass.ts   # as sky/pass.ts
-  - packages/render/src/atmosphere-hifi/hifi-sky.wgsl      # HSKY_CYL_SOURCES branch and lamp line only
+  - packages/render/src/atmosphere-hifi/hifi-sky.wgsl      # HSKY_CYL_SOURCES branch, lamp line and the window band's mirror state only
   - packages/render/src/frame/renderer.ts     # additive setRenderFlags hook only
   - packages/render/src/index.ts              # additive exports only
   - apps/web/src/flags/cylinder-light-sources.ts
@@ -346,5 +346,5 @@ Full-resolution before and after screenshots (flag off, flag on) of the open rin
 ## Out of scope
 
 - The main-thread page features in `apps/web/src` whose result is not drawn by the renderer (HUD, audio, DOM and SVG overlays, the UI scrim, the non-WebGPU fallback), and the `@arcward/sim` samplers that feed gameplay rather than a render pass (fauna behaviour, survival exposure, thermals, the terminator microclimate, agent observation), still follow the ring's scheme. Every render pass asks the frame light (`frameLightAtInto`, `frameLightUniforms`) with the flag, and so do the main-thread models that feed render passes through a bridge (arch-sunbeams, starwell-beams, rim-aurora, meteor-shower; rim-lightning skips closed cylinders). So does the transit-ride shadow flicker (`sampleShadowFlickerInto` in `@arcward/sim`). `packages/render/src/sky/frame-light-callers.test.ts`, `apps/web/src/flags/cylinder-light-sources-web-callers.test.ts` and `packages/sim/src/frame-light-callers.test.ts` list the files that call the scheme directly and why (logs `2026-12-11-cylinder-light-sources-remaining-passes`, `2026-12-11-cylinder-light-sources-web-effects`, `2026-12-11-cylinder-light-sources-transit-flicker`).
-- The star disc of an orbital or squares base ring is still drawn from the scheme. (With an axial lamp present, the scheme's Scheme C source, the axis-line hoop or track sun, is no longer drawn.)
+- The star disc of an orbital or squares base ring is still drawn from the scheme. (Inside a cylinder lit by its own sources, an axial lamp or window strips, the scheme's Scheme C source, the axis-line hoop or track sun, is no longer drawn.)
 - Separate lamps for the three strips of the three-strip preset (decision `2026-12-11-cylinder-light-scenario-sources`).
