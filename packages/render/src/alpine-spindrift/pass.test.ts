@@ -595,6 +595,7 @@ describe('AlpineSpindriftPass (Node unit)', () => {
         null,
         scratch,
         res,
+        false,
       );
       expect(res.skip, gen).toBe(true);
       expect(res.reason, gen).toBe('no-peaks');
