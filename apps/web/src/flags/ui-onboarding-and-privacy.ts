@@ -10,7 +10,6 @@ import {
   type QualityPreset,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { stripBase, withBase } from '../base-path.ts';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -27,7 +26,7 @@ let pendingArrival: 'fresh' | 'shared' | undefined;
  * active `?telemetry=off|on` and `?q=low|high` query parameters unless overridden by `path`.
  */
 export function buildNavigationUrl(path: string, currentSearch: string, origin: string): string {
-  const dest = new URL(withBase(path), origin);
+  const dest = new URL(path, origin);
   const params = new URLSearchParams(currentSearch);
   const keptTelemetry = params.get('telemetry');
   if ((keptTelemetry === 'off' || keptTelemetry === 'on') && !dest.searchParams.has('telemetry')) {
@@ -49,7 +48,7 @@ export function buildNavigationUrl(path: string, currentSearch: string, origin: 
  * a sector) are shared arrivals (docs/design/31-onboarding.md).
  */
 function detectArrival(pathname: string): 'fresh' | 'shared' {
-  if (stripBase(pathname) === '/' || pathname === '') return 'fresh';
+  if (pathname === '/' || pathname === '') return 'fresh';
   try {
     const expected = sessionStorage.getItem(FRESH_NAV_KEY);
     if (expected !== null) {
