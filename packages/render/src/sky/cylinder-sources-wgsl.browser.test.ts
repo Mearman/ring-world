@@ -1,0 +1,179 @@
+// WebGPU parity test: the WGSL cylinder light-source functions in `@arcward/light` against their
+// float64 CPU functions on a grid of theta and time. Runs one compute thread per sample row.
+import {
+  type AxialLine,
+  axialLineIrradiance,
+  cylinderSourcesWgsl,
+  type SunThroughWindows,
+  sunThroughWindowsIrradiance,
+  windowMirrorState,
+} from '@arcward/light';
+import { describe, expect, it } from 'vitest';
+
+/** float32 against float64 on values in [-pi/4, 1], plus a few ulps of `fract` and `cos` error. */
+const UNIT_TOLERANCE = 2e-3;
+/** Relative tolerance for the lamp, whose output is `powerWPerM / (2 pi R)` times a unit factor. */
+const LAMP_RELATIVE_TOLERANCE = 2e-3;
+
+const DAY_S = 1000;
+const RADIUS_M = 3200;
+const THETA_STEPS = 48;
+const TIME_STEPS = 40;
+
+const windows: SunThroughWindows = {
+  kind: 'sun-through-windows',
+  bands: 6,
+  dayLengthS: DAY_S,
+  phase: 0.125,
+  maxTiltRad: Math.PI / 4,
+};
+const lamp: AxialLine = {
+  kind: 'axial-line',
+  powerWPerM: 1000 * 2 * Math.PI * RADIUS_M,
+  dayLengthS: DAY_S,
+  phase: 0.125,
+};
+
+const KERNEL = /* wgsl */ `
+${cylinderSourcesWgsl}
+
+struct Params {
+  // x: bands, y: dayLengthS, z: phase, w: maxTiltRad
+  win: vec4<f32>,
+  // x: powerWPerM, y: radiusM
+  lamp: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> p: Params;
+// Rows of (thetaRad, timeS, 0, 0).
+@group(0) @binding(1) var<storage, read> samples: array<vec4<f32>>;
+// Rows of (tiltRad, open, windowIrradiance, lampIrradiance).
+@group(0) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x >= arrayLength(&samples)) {
+    return;
+  }
+  let s = samples[id.x];
+  let state = windowMirrorStateWgsl(p.win.y, p.win.z, p.win.w, s.y);
+  results[id.x] = vec4<f32>(
+    state.x,
+    state.y,
+    sunThroughWindowsIrradianceWgsl(p.win.x, p.win.y, p.win.z, p.win.w, s.x, s.y),
+    axialLineIrradianceWgsl(p.lamp.x, p.win.y, p.win.z, p.lamp.y, s.y),
+  );
+}
+`;
+
+async function requestTestDevice(): Promise<GPUDevice | null> {
+  if (!navigator.gpu) return null;
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) return null;
+  return adapter.requestDevice();
+}
+
+/** Grid points that avoid the exact day-fraction boundaries 0.25 and 0.75 where f32 and f64 disagree. */
+function gridSamples(): { thetaRad: number; timeS: number }[] {
+  const out: { thetaRad: number; timeS: number }[] = [];
+  for (let ti = 0; ti < TIME_STEPS; ti++) {
+    const timeS = ((ti + 0.37) / TIME_STEPS) * 2 * DAY_S;
+    for (let hi = 0; hi < THETA_STEPS; hi++) {
+      out.push({ thetaRad: ((hi + 0.5) / THETA_STEPS) * 2 * Math.PI, timeS });
+    }
+  }
+  return out;
+}
+
+async function runKernel(
+  device: GPUDevice,
+  samples: readonly { thetaRad: number; timeS: number }[],
+): Promise<Float32Array> {
+  const params = new Float32Array([
+    windows.bands,
+    windows.dayLengthS,
+    windows.phase,
+    windows.maxTiltRad,
+    lamp.powerWPerM,
+    RADIUS_M,
+    0,
+    0,
+  ]);
+  const input = new Float32Array(samples.length * 4);
+  samples.forEach((s, i) => {
+    input[i * 4] = s.thetaRad;
+    input[i * 4 + 1] = s.timeS;
+  });
+  const module = device.createShaderModule({ label: 'cylinder-sources-parity', code: KERNEL });
+  const info = await module.getCompilationInfo();
+  expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
+  const pipeline = await device.createComputePipelineAsync({
+    layout: 'auto',
+    compute: { module, entryPoint: 'main' },
+  });
+
+  const paramBuf = device.createBuffer({
+    size: params.byteLength,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(paramBuf, 0, params);
+  const inBuf = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(inBuf, 0, input);
+  const outBuf = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
+  const readBuf = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const bindGroup = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: paramBuf } },
+      { binding: 1, resource: { buffer: inBuf } },
+      { binding: 2, resource: { buffer: outBuf } },
+    ],
+  });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bindGroup);
+  pass.dispatchWorkgroups(Math.ceil(samples.length / 64));
+  pass.end();
+  enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, input.byteLength);
+  device.queue.submit([enc.finish()]);
+  await readBuf.mapAsync(GPUMapMode.READ);
+  const out = new Float32Array(readBuf.getMappedRange().slice(0));
+  readBuf.unmap();
+  for (const b of [paramBuf, inBuf, outBuf, readBuf]) b.destroy();
+  return out;
+}
+
+describe('cylinderSourcesWgsl (WebGPU)', () => {
+  it('matches the CPU mirror state, window irradiance and lamp irradiance on a theta and time grid', async (t) => {
+    const device = await requestTestDevice();
+    if (!device) return t.skip();
+    const samples = gridSamples();
+    const gpu = await runKernel(device, samples);
+    let litSamples = 0;
+    samples.forEach((s, i) => {
+      const state = windowMirrorState(windows, s.timeS);
+      const irradiance = sunThroughWindowsIrradiance(windows, s.thetaRad, s.timeS);
+      const lampWPerM2 = axialLineIrradiance(lamp, RADIUS_M, s.timeS);
+      expect(Math.abs((gpu[i * 4] ?? 0) - state.tiltRad)).toBeLessThan(UNIT_TOLERANCE);
+      expect(Math.abs((gpu[i * 4 + 1] ?? 0) - state.open)).toBeLessThan(UNIT_TOLERANCE);
+      expect(Math.abs((gpu[i * 4 + 2] ?? 0) - irradiance)).toBeLessThan(UNIT_TOLERANCE);
+      expect(Math.abs((gpu[i * 4 + 3] ?? 0) - lampWPerM2)).toBeLessThanOrEqual(
+        LAMP_RELATIVE_TOLERANCE * (lamp.powerWPerM / (2 * Math.PI * RADIUS_M)),
+      );
+      if (irradiance > 0.5) litSamples++;
+    });
+    // The grid reaches both lit and dark states, so agreement is not trivially zero against zero.
+    expect(litSamples).toBeGreaterThan(0);
+    expect(litSamples).toBeLessThan(samples.length);
+  });
+});

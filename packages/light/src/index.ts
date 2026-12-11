@@ -41,6 +41,7 @@ export {
   lightUniforms,
   timeForDayFraction,
 } from './light.ts';
+export { cylinderSourcesWgsl } from './shader/cylinder-sources-wgsl.ts';
 export { sampleLightMirror } from './shader/light-mirror.ts';
 export { lightWgsl } from './shader/light-wgsl.ts';
 export {
