@@ -657,6 +657,7 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
         alpineSampler,
         daySun,
         res,
+        false,
       );
       expect(rWarmBiome.skip, gen).toBe(true);
       expect(rWarmBiome.reason, gen).toBe('warm-air');
