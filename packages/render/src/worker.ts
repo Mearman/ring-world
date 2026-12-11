@@ -29,6 +29,7 @@ import {
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
 import { Renderer } from './frame/renderer.ts';
+import { outputRangeFor } from './hdr/range.ts';
 import { CYLINDER_LIGHT_SOURCES_FLAG } from './sky/cylinder-sources.ts';
 import { cylinderSourcesLightFill, skyLightFill } from './sky/light-compat.ts';
 
@@ -445,6 +446,8 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           } else {
             r.setQuality(m.quality);
           }
+          // The settings message also says what the screen can show (42-hdr-sky).
+          r.setOutputRange(outputRangeFor(m.outputRange, m.quality, nextPreset));
           activeQuality = m.quality;
           activePreset = nextPreset;
           pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, nextPreset));
@@ -573,6 +576,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         flags,
         quality: m.quality,
         ...(initPreset ? { preset: initPreset } : {}),
+        outputRange: outputRangeFor(m.outputRange, m.quality, initPreset),
         view,
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
