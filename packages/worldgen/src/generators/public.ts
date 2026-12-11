@@ -23,6 +23,16 @@ export {
   needsWorldGeneratorLoad,
   type WorldGeneratorMeta,
 } from './lazy.ts';
+export {
+  GENERATOR_PARENTS,
+  generatorLineage,
+  generatorParent,
+  type GeneratorParents,
+  hasByLineage,
+  lineageKeys,
+  lineageValues,
+  resolveByLineage,
+} from './lineage.ts';
 export { limestoneCenotesV1Generator } from './limestone-cenotes-v1.ts';
 export { mangroveDeltasV1Generator } from './mangrove-deltas-v1.ts';
 export { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
