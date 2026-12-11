@@ -222,6 +222,7 @@ export {
   type CylinderSourcesMode,
   cylinderSourcesTierForQuality,
 } from './sky/cylinder-sources.ts';
+export { frameLightAtInto } from './sky/light-compat.ts';
 export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,

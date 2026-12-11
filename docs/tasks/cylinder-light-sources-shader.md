@@ -264,6 +264,22 @@ owns:
   - packages/render/src/zodiacal-band/model.ts
   - packages/render/src/zodiacal-band/pass.test.ts
   - packages/render/src/zodiacal-band/pass.ts
+  # The main-thread models that feed render passes through a bridge (log 2026-12-11-cylinder-light-sources-web-effects).
+  # These files belong to other tasks' owns lists; the change in each is only the frame light selection and its flag argument.
+  - apps/web/src/flags/cylinder-light-sources-web-effects.test.ts
+  - apps/web/src/flags/cylinder-light-sources-web-callers.test.ts
+  - apps/web/src/arch-sunbeams/rays.ts
+  - apps/web/src/arch-sunbeams/boot.ts
+  - apps/web/src/arch-sunbeams/sunbeams.test.ts
+  - apps/web/src/meteor-shower/radiant.ts
+  - apps/web/src/meteor-shower/boot.ts
+  - apps/web/src/meteor-shower/meteors.test.ts
+  - apps/web/src/rim-aurora/activity.ts
+  - apps/web/src/rim-aurora/boot.ts
+  - apps/web/src/rim-aurora/aurora.test.ts
+  - apps/web/src/starwell-beams/shafts.ts
+  - apps/web/src/starwell-beams/boot.ts
+  - apps/web/src/starwell-beams/beams.test.ts
 depends_on: [contract-cylinder-light-sources]
 critical_path: false
 size: M
@@ -285,7 +301,7 @@ Every ring and cylinder scenario is lit in the render path by its own physical s
 - `packages/render/src/sky/cylinder-sources.ts`: `CYLINDER_LIGHT_SOURCES_FLAG`, `packCylinderSourceUniforms(sources, radiusM, timeS, out, offset)` (three `vec4` rows, at most one window and one lamp source), `cylinderSkyLightAt(...)` (the CPU mapping), `cylinderSourcesModeFor(enabled, ring, quality)` and `CYLINDER_SOURCES_SKY_WGSL` (`cylSkySurfaceLight`, `cylLampLevel`, `cylLampTube`).
 - Pipeline override `SKY_CYL_SOURCES` in `sky.wgsl` and `HSKY_CYL_SOURCES` in `hifi-sky.wgsl`: `0` the ring's scheme, `1` hero, `2` laptop.
 - `Renderer` calls `setRenderFlags(flags)` on any mounted pass that has it.
-- Page flag `cylinder-light-sources` (`apps/web/src/flags/cylinder-light-sources.ts`), off by default.
+- Page flag `cylinder-light-sources` (`apps/web/src/flags/cylinder-light-sources.ts`), off by default, and `cylinderLightSourcesOn(app)` for main-thread models that feed render passes; `frameLightAtInto` exported from `@arcward/render`.
 - The shared frame light from the sources (decision `2026-12-11-cylinder-light-sources-in-the-frame-light`): `cylinderSourcesLightInto`, `cylinderSourcesUniforms` and light block kind `LIGHT_KIND_CYLINDER_SOURCES` in `@arcward/light`; `cylinderSourcesLightFill` and `frameLightAtInto` in `packages/render/src/sky/light-compat.ts`, chosen by the render worker under the flag; `ShadowsPass.setRenderFlags` and `frameStarAt` for the shadow star; `frameLightUniforms` and `setRenderFlags` on every pass that samples the light itself, including the hifi atmosphere's prepare pass and lookup tables (`HIFI_MULTI_SCATTER_SCALE_WGSL`) and the M1 atmosphere.
 
 ## Steps
@@ -314,6 +330,6 @@ Full-resolution before and after screenshots (flag off, flag on) of the open rin
 
 ## Out of scope
 
-- The main-thread page features in `apps/web/src` that sample the ring's light (HUD, audio, overlays, the non-WebGPU fallback) still follow the ring's scheme. Every render pass asks the frame light (`frameLightAtInto`, `frameLightUniforms`) with the flag; `src/sky/frame-light-callers.test.ts` lists the few files that call the scheme directly and why (log `2026-12-11-cylinder-light-sources-remaining-passes`).
+- The main-thread page features in `apps/web/src` whose result is not drawn by the renderer (HUD, audio, DOM and SVG overlays, the UI scrim, the non-WebGPU fallback) still follow the ring's scheme. Every render pass asks the frame light (`frameLightAtInto`, `frameLightUniforms`) with the flag, and so do the main-thread models that feed render passes through a bridge (arch-sunbeams, starwell-beams, rim-aurora, meteor-shower; rim-lightning skips closed cylinders). `packages/render/src/sky/frame-light-callers.test.ts` and `apps/web/src/flags/cylinder-light-sources-web-callers.test.ts` list the files that call the scheme directly and why (logs `2026-12-11-cylinder-light-sources-remaining-passes`, `2026-12-11-cylinder-light-sources-web-effects`).
 - The star disc of an orbital or squares base ring is still drawn from the scheme. (With an axial lamp present, the scheme's Scheme C source, the axis-line hoop or track sun, is no longer drawn.)
 - Separate lamps for the three strips of the three-strip preset (decision `2026-12-11-cylinder-light-scenario-sources`).
