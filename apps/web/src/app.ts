@@ -31,6 +31,7 @@ import {
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
+import { addressPath, stripBase } from './base-path.ts';
 import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
 import {
@@ -373,7 +374,7 @@ export function startApp(opts: AppOptions): App {
   let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
   const link = (a: WorldAddress): string => {
-    const base = appendKeptQueryExtras(formatAddress(a), {
+    const base = appendKeptQueryExtras(addressPath(a), {
       telemetry: keptTelemetry,
       quality: keptQuality === 'low' || keptQuality === 'high' ? keptQuality : undefined,
       tour: keptTour,
@@ -402,7 +403,8 @@ export function startApp(opts: AppOptions): App {
     flushMs: 10_000,
     dev,
   };
-  if (opts.telemetry !== undefined) hubOpts.telemetry = opts.telemetry;
+  if (import.meta.env.ARCWARD_TELEMETRY === 'off') hubOpts.telemetry = false;
+  else if (opts.telemetry !== undefined) hubOpts.telemetry = opts.telemetry;
   const hub = startHub(hubOpts);
   stops.push(() => hub.stop());
   obs.event('boot.obs', { ms: performance.now() - t0 });
@@ -716,7 +718,7 @@ export function startApp(opts: AppOptions): App {
 
   // (3) address and ring.
   const place = step('address', (): Place => {
-    const { address, error } = readAddress(loc.pathname, search, random);
+    const { address, error } = readAddress(stripBase(loc.pathname), search, random);
     if (error) {
       show(
         opts.message,
