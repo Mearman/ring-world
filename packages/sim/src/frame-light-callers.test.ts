@@ -12,6 +12,7 @@ const NOT_RENDERED = 'its result is not drawn by the renderer';
 const SCHEME_CALLERS: Readonly<Record<string, string>> = {
   'agent-api/observe.ts': `observation text for agents (day fraction, sun visibility); ${NOT_RENDERED}`,
   'fauna/state.ts': `fauna behaviour (night and twilight states); ${NOT_RENDERED}`,
+  'upcoming/light-events.ts': `the eclipse and first-light forecast for the HUD; ${NOT_RENDERED}`,
   'survival/system.ts': `gameplay exposure state; ${NOT_RENDERED}`,
   'thermals/field.ts': `soaring lift and its variometer HUD; ${NOT_RENDERED}`,
   'vista-hunts/check.ts':
