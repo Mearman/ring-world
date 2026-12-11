@@ -99,7 +99,7 @@ jobs:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
       - name: Tests (affected packages, excluding sharded @arcward/render)
-        run: pnpm exec turbo run test --affected --filter=!@arcward/render --concurrency=3
+        run: pnpm exec turbo run test --affected --filter=!@arcward/render --concurrency=3 --continue
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
