@@ -116,19 +116,19 @@ const hoopRing = buildOneillCylinderRingSpec(
   { ...axisBase, atmosphere: { ...axisBase.atmosphere, density: 0, haze: 0 } },
   'island-three',
 );
-const hoopShifted: RingSpec =
-  hoopRing.light.kind === 'artificial'
+/** `ring` with its scheme's clock half a day out (phase in radians); its sources keep their own clock. */
+function shiftSchemeClock(ring: RingSpec): RingSpec {
+  return ring.light.kind === 'artificial'
     ? {
-        ...hoopRing,
+        ...ring,
         light: {
           kind: 'artificial',
-          artificial: {
-            ...hoopRing.light.artificial,
-            phase: hoopRing.light.artificial.phase + Math.PI,
-          },
+          artificial: { ...ring.light.artificial, phase: ring.light.artificial.phase + Math.PI },
         },
       }
-    : hoopRing;
+    : ring;
+}
+const hoopShifted = shiftSchemeClock(hoopRing);
 const hoopPose = { s: 0, h: 600, pitch: 0.9 };
 
 function brightPixels(rgba: Uint8Array, luma: number): number {
@@ -213,5 +213,31 @@ for (const kind of ['sky', 'hifi'] as const) {
       expect(diffFraction(shifted, aligned, 0)).toBe(0);
       expect(brightPixels(shifted, 120)).toBe(0);
     });
+
+    if (kind === 'hifi') {
+      it('leaves the air dark at the lamp night whatever the scheme clock says (prepare pass, lookup tables)', async (t) => {
+        if (!(await hasWebGpu())) return t.skip();
+        // The same pose and rings as above, with air: the hifi prepare pass's sky-view table and froxels are lit from the frame light, so the scheme's hoop at full does not light the air.
+        const airAligned = buildOneillCylinderRingSpec(axisBase, 'island-three');
+        const airShifted = shiftSchemeClock(airAligned);
+        expect(airShifted).not.toBe(airAligned);
+        const lampNight = timeAtSourceFraction(airAligned, 0);
+        const off = meanLuma(
+          await frameAt(await makeRenderer(kind, airShifted, false, 'high'), lampNight, hoopPose),
+        );
+        const shifted = meanLuma(
+          await frameAt(await makeRenderer(kind, airShifted, true, 'high'), lampNight, hoopPose),
+        );
+        const aligned = meanLuma(
+          await frameAt(await makeRenderer(kind, airAligned, true, 'high'), lampNight, hoopPose),
+        );
+        console.log(`hifi air at lamp night: flag off ${off}, on ${shifted}, aligned ${aligned}`);
+        // Software WebGPU: flag off 222 (the scheme's noon air), flag on 5.1; without the multiple-
+        // scattering scale (hifiMultiScatterScale) the lamp-off air still reached 31.7.
+        expect(off).toBeGreaterThan(100);
+        expect(shifted).toBeLessThan(12);
+        expect(Math.abs(shifted - aligned)).toBeLessThan(1);
+      });
+    }
   });
 }

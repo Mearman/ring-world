@@ -4,7 +4,8 @@
 // strictly excludes warm lowlands, oceans, high altitudes (> 180 m AGL), and O'Neill Option B
 // glass window strips (`bands >= 2`), and fast-skips airless, wrecked, or night frames with 0 GPU work.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
@@ -346,6 +347,7 @@ export function packDiamondDustInto(
   sampler: DiamondDustHeightSampler | undefined,
   override: DiamondDustDebugOverride | null,
   resultOut: DiamondDustPackResult,
+  cylinderSources: boolean,
 ): DiamondDustPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -404,7 +406,7 @@ export function packDiamondDustInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

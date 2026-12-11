@@ -114,6 +114,24 @@ export function frameLightAtInto(
 }
 
 /**
+ * The frame's 16-float light block for `ring` at `timeS` into `out`: a closed cylinder's own sources (`cylinderSourcesUniforms`, kind `LIGHT_KIND_CYLINDER_SOURCES`) when `cylinderSources` is set and the ring lists them (`hasCylinderLightSources`), the ring's scheme (`lightUniforms`) otherwise, so a pass that packs its own copy of the block uploads the same block the frame light holds. Returns how many sources the pack cap left out (0 on the scheme path). Allocates nothing.
+ */
+export function frameLightUniforms(
+  ring: RingSpec,
+  timeS: number,
+  out: Float32Array,
+  cylinderSources: boolean,
+  repairedMask = 0,
+): number {
+  const sources = ring.lightSources;
+  if (cylinderSources && sources !== undefined && hasCylinderLightSources(ring)) {
+    return cylinderSourcesUniforms(sources, ring.radiusM, timeS, out);
+  }
+  lightUniforms(ring, timeS, out, repairedMask);
+  return 0;
+}
+
+/**
  * `LightFill` for `?flags=cylinder-light-sources`: on a closed cylinder that lists light sources
  * the frame light (`sunDir`, `sunColor` and the 16-float light block) comes from the sources, so
  * terrain, trees, water, ground cover, shadows and every shader reading `frame.light` follow them;

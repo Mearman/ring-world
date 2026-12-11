@@ -37,6 +37,233 @@ owns:
   - packages/render/src/shadows/star.ts                      # frameStarAt only
   - packages/render/src/shadows/cascade-part.ts              # doc comment on the default star only
   - packages/render/src/atmosphere/atmosphere.wgsl           # kind guard on the specialised branches only
+  # The remaining passes that sampled the scheme themselves (log 2026-12-11-cylinder-light-sources-remaining-passes).
+  # These files belong to other tasks' owns lists; the change in each is only the frame light selection.
+  - packages/render/src/airglow-limb/model.ts
+  - packages/render/src/airglow-limb/pass.test.ts
+  - packages/render/src/airglow-limb/pass.ts
+  - packages/render/src/alpine-spindrift/pass.test.ts
+  - packages/render/src/alpine-spindrift/pass.ts
+  - packages/render/src/alpine-spindrift/placement.ts
+  - packages/render/src/anticrepuscular-rays/model.ts
+  - packages/render/src/anticrepuscular-rays/pass.test.ts
+  - packages/render/src/anticrepuscular-rays/pass.ts
+  - packages/render/src/arch-earthshine/model.ts
+  - packages/render/src/arch-earthshine/pass.test.ts
+  - packages/render/src/arch-earthshine/pass.ts
+  - packages/render/src/atmosphere-hifi/froxel.wgsl          # multiple-scatter scale only
+  - packages/render/src/atmosphere-hifi/lifecycle.test.ts    # scheme argument at call sites only
+  - packages/render/src/atmosphere-hifi/lut-shaders.ts       # HIFI_MULTI_SCATTER_SCALE_WGSL only
+  - packages/render/src/atmosphere-hifi/pass.ts              # setRenderFlags, flag to the packers, froxel shader prelude only
+  - packages/render/src/atmosphere-hifi/skylight.test.ts     # scheme argument at call sites only
+  - packages/render/src/atmosphere-hifi/skylight.ts          # frame light at the arch hit only
+  - packages/render/src/atmosphere-hifi/uniforms.test.ts
+  - packages/render/src/atmosphere-hifi/uniforms.ts          # frame light selection only
+  - packages/render/src/atmosphere/lut.ts
+  - packages/render/src/atmosphere/pass.ts                   # frame light, setRenderFlags only
+  - packages/render/src/axial-beams/model.ts
+  - packages/render/src/axial-beams/pass.test.ts
+  - packages/render/src/axial-beams/pass.ts
+  - packages/render/src/banner-clouds/pass.ts
+  - packages/render/src/blossom-drift/pass.ts
+  - packages/render/src/brash-ice/pass.ts
+  - packages/render/src/builders-gate/model.ts
+  - packages/render/src/builders-gate/pass.test.ts
+  - packages/render/src/builders-gate/pass.ts
+  - packages/render/src/caldera-glow/pass.test.ts
+  - packages/render/src/caldera-glow/pass.ts
+  - packages/render/src/caldera-glow/placement.ts
+  - packages/render/src/canopy-mist/pass.ts
+  - packages/render/src/canopy-spores/pass.test.ts
+  - packages/render/src/canopy-spores/pass.ts
+  - packages/render/src/canopy-spores/placement.ts
+  - packages/render/src/canopy-spores/wasm/canopy-spores.test.ts
+  - packages/render/src/canyon-shimmer/pass.test.ts
+  - packages/render/src/canyon-shimmer/pass.ts
+  - packages/render/src/canyon-shimmer/placement.ts
+  - packages/render/src/canyon-shimmer/wasm/canyon-shimmer.test.ts
+  - packages/render/src/canyon-swifts/pass.ts
+  - packages/render/src/caves-lighting/pass.ts
+  - packages/render/src/circumzenithal-arc/model.ts
+  - packages/render/src/circumzenithal-arc/pass.test.ts
+  - packages/render/src/circumzenithal-arc/pass.ts
+  - packages/render/src/cirrus-wisps/model.ts
+  - packages/render/src/cirrus-wisps/pass.test.ts
+  - packages/render/src/cirrus-wisps/pass.ts
+  - packages/render/src/cliff-spray/pass.ts
+  - packages/render/src/cloud-glories/model.ts
+  - packages/render/src/cloud-glories/pass.test.ts
+  - packages/render/src/cloud-glories/pass.ts
+  - packages/render/src/cloud-glory/model.ts
+  - packages/render/src/cloud-glory/pass.test.ts
+  - packages/render/src/cloud-glory/pass.ts
+  - packages/render/src/cloud-lightning/pass.test.ts
+  - packages/render/src/cloud-lightning/pass.ts
+  - packages/render/src/cloud-lightning/placement.ts
+  - packages/render/src/cloud-virga/pass.ts
+  - packages/render/src/clouds/pass.ts
+  - packages/render/src/coastal-surf/pass.test.ts
+  - packages/render/src/coastal-surf/pass.ts
+  - packages/render/src/coastal-surf/placement.ts
+  - packages/render/src/craft-boost-gates/pass.ts
+  - packages/render/src/cylinder-cityglow/model.ts
+  - packages/render/src/cylinder-cityglow/pass.test.ts
+  - packages/render/src/cylinder-cityglow/pass.ts
+  - packages/render/src/diamond-dust/pass.test.ts
+  - packages/render/src/diamond-dust/pass.ts
+  - packages/render/src/diamond-dust/placement.ts
+  - packages/render/src/dune-saltation/pass.test.ts
+  - packages/render/src/dune-saltation/pass.ts
+  - packages/render/src/dune-saltation/placement.ts
+  - packages/render/src/eclipse-corona/model.ts
+  - packages/render/src/eclipse-corona/pass.test.ts
+  - packages/render/src/eclipse-corona/pass.ts
+  - packages/render/src/ecology/pass.ts
+  - packages/render/src/endcap-veil/model.ts
+  - packages/render/src/endcap-veil/pass.test.ts
+  - packages/render/src/endcap-veil/pass.ts
+  - packages/render/src/fog-bow/model.ts
+  - packages/render/src/fog-bow/pass.test.ts
+  - packages/render/src/fog-bow/pass.ts
+  - packages/render/src/galactic-band/pass.ts
+  - packages/render/src/galactic-rift/model.ts
+  - packages/render/src/galactic-rift/pass.test.ts
+  - packages/render/src/galactic-rift/pass.ts
+  - packages/render/src/gegenschein/model.ts
+  - packages/render/src/gegenschein/pass.test.ts
+  - packages/render/src/gegenschein/pass.ts
+  - packages/render/src/glacier-calving/pass.ts
+  - packages/render/src/gorge-spraybows/pass.ts
+  - packages/render/src/green-flash/model.ts
+  - packages/render/src/green-flash/pass.test.ts
+  - packages/render/src/green-flash/pass.ts
+  - packages/render/src/habitat-lights/pass.ts
+  - packages/render/src/halo-sundogs/pass.ts
+  - packages/render/src/ice-halo/model.ts
+  - packages/render/src/ice-halo/pass.test.ts
+  - packages/render/src/ice-halo/pass.ts
+  - packages/render/src/iceberg-drift/pass.ts
+  - packages/render/src/inscriptions/pass.ts
+  - packages/render/src/kelp-forest/pass.ts
+  - packages/render/src/lagoon-manta/pass.ts
+  - packages/render/src/lagoon-shafts/pass.ts
+  - packages/render/src/lagoon-turtles/pass.ts
+  - packages/render/src/langmuir-foam/pass.ts
+  - packages/render/src/lenticular-caps/pass.test.ts
+  - packages/render/src/lenticular-caps/pass.ts
+  - packages/render/src/lenticular-caps/placement.ts
+  - packages/render/src/lunar-moonbow/model.ts
+  - packages/render/src/lunar-moonbow/pass.test.ts
+  - packages/render/src/lunar-moonbow/pass.ts
+  - packages/render/src/meadow-butterflies/pass.ts
+  - packages/render/src/meadow-fireflies/pass.ts
+  - packages/render/src/micro-life/pass.ts
+  - packages/render/src/migration-flocks/pass.ts
+  - packages/render/src/nacreous-clouds/model.ts
+  - packages/render/src/nacreous-clouds/pass.test.ts
+  - packages/render/src/nacreous-clouds/pass.ts
+  - packages/render/src/noctilucent-clouds/pass.ts
+  - packages/render/src/noctilucent/model.ts
+  - packages/render/src/noctilucent/pass.test.ts
+  - packages/render/src/noctilucent/pass.ts
+  - packages/render/src/ocean-albatross/pass.ts
+  - packages/render/src/ocean-dolphins/pass.ts
+  - packages/render/src/ocean-spouts/pass.ts
+  - packages/render/src/oneill-mirror-glint/model.ts
+  - packages/render/src/oneill-mirror-glint/pass.test.ts
+  - packages/render/src/oneill-mirror-glint/pass.ts
+  - packages/render/src/orbital-relays/model.ts
+  - packages/render/src/orbital-relays/pass.test.ts
+  - packages/render/src/orbital-relays/pass.ts
+  - packages/render/src/parhelic-circle/model.ts
+  - packages/render/src/parhelic-circle/pass.test.ts
+  - packages/render/src/parhelic-circle/pass.ts
+  - packages/render/src/reef-jellyfish/pass.ts
+  - packages/render/src/reef-shoals/pass.ts
+  - packages/render/src/reflections/pass.ts
+  - packages/render/src/rim-launch-plumes/model.ts
+  - packages/render/src/rim-launch-plumes/pass.test.ts
+  - packages/render/src/rim-launch-plumes/pass.ts
+  - packages/render/src/rim-meteors/pass.ts
+  - packages/render/src/rim-wall-plumes/pass.ts
+  - packages/render/src/river-dragonflies/pass.ts
+  - packages/render/src/river-rapids/pass.ts
+  - packages/render/src/salt-mirage/pass.ts
+  - packages/render/src/sand-devils/pass.ts
+  - packages/render/src/sea-phosphor/pass.ts
+  - packages/render/src/sea-smoke/pass.ts
+  - packages/render/src/shadow-squares/pass.ts
+  - packages/render/src/shelter-hearth/pass.ts
+  - packages/render/src/shore-glow/pass.ts
+  - packages/render/src/signal-cairns/pass.ts
+  - packages/render/src/sky-delighters/pass.ts
+  - packages/render/src/sky-flocks/pass.ts
+  - packages/render/src/sky-living-artefact/pass.browser.test.ts
+  - packages/render/src/sky-living-artefact/pass.ts
+  - packages/render/src/sky-living-artefact/schedule.test.ts
+  - packages/render/src/sky-living-artefact/schedule.ts      # frameLightAtInto and its flag parameter only
+  - packages/render/src/sky-living-artefact/workbench.ts
+  - packages/render/src/sky-rainbow/model.ts
+  - packages/render/src/sky-rainbow/pass.test.ts
+  - packages/render/src/sky-rainbow/pass.ts
+  - packages/render/src/sky/frame-light-callers.test.ts
+  - packages/render/src/snow-squalls/pass.test.ts
+  - packages/render/src/snow-squalls/pass.ts
+  - packages/render/src/snow-squalls/placement.ts
+  - packages/render/src/solar-corona/model.ts
+  - packages/render/src/solar-corona/pass.test.ts
+  - packages/render/src/solar-corona/pass.ts
+  - packages/render/src/space-tethers/pass.ts
+  - packages/render/src/subsun-glint/model.ts
+  - packages/render/src/subsun-glint/pass.test.ts
+  - packages/render/src/subsun-glint/pass.ts
+  - packages/render/src/subsun-glitter/model.ts
+  - packages/render/src/subsun-glitter/pass.test.ts
+  - packages/render/src/subsun-glitter/pass.ts
+  - packages/render/src/summit-alpenglow/pass.test.ts
+  - packages/render/src/summit-alpenglow/pass.ts
+  - packages/render/src/summit-alpenglow/placement.ts
+  - packages/render/src/sun-glitter/pass.test.ts
+  - packages/render/src/sun-glitter/pass.ts
+  - packages/render/src/sun-glitter/placement.ts
+  - packages/render/src/sun-pillars/model.ts
+  - packages/render/src/sun-pillars/pass.test.ts
+  - packages/render/src/sun-pillars/pass.ts
+  - packages/render/src/sun-shafts/model.ts
+  - packages/render/src/sun-shafts/pass.test.ts
+  - packages/render/src/sun-shafts/pass.ts
+  - packages/render/src/tangent-halo/model.ts
+  - packages/render/src/tangent-halo/pass.test.ts
+  - packages/render/src/tangent-halo/pass.ts
+  - packages/render/src/thermal-eagles/pass.ts
+  - packages/render/src/thermal-plumes/pass.ts
+  - packages/render/src/twilight-arch/model.ts
+  - packages/render/src/twilight-arch/pass.test.ts
+  - packages/render/src/twilight-arch/pass.ts
+  - packages/render/src/upper-sprites/model.ts
+  - packages/render/src/upper-sprites/pass.test.ts
+  - packages/render/src/upper-sprites/pass.ts
+  - packages/render/src/valley-inversion/pass.ts
+  - packages/render/src/valley-mist/pass.ts
+  - packages/render/src/volcanic-embers/pass.test.ts
+  - packages/render/src/volcanic-embers/pass.ts
+  - packages/render/src/volcanic-embers/placement.ts
+  - packages/render/src/water-caustics/pass.test.ts
+  - packages/render/src/water-caustics/pass.ts
+  - packages/render/src/water-caustics/placement.ts
+  - packages/render/src/waterfalls/pass.ts
+  - packages/render/src/weather-terminator/config.test.ts
+  - packages/render/src/weather-terminator/config.ts         # frameLightAtInto and its flag parameter only
+  - packages/render/src/weather-terminator/pass.ts
+  - packages/render/src/weather-terminator/workbench.ts
+  - packages/render/src/weather/model.ts
+  - packages/render/src/weather/pass.ts
+  - packages/render/src/weather/weather.test.ts
+  - packages/render/src/wind-ribbons/pass.ts
+  - packages/render/src/wingtip-trails/pass.ts
+  - packages/render/src/zodiacal-band/model.ts
+  - packages/render/src/zodiacal-band/pass.test.ts
+  - packages/render/src/zodiacal-band/pass.ts
 depends_on: [contract-cylinder-light-sources]
 critical_path: false
 size: M
@@ -59,7 +286,7 @@ Every ring and cylinder scenario is lit in the render path by its own physical s
 - Pipeline override `SKY_CYL_SOURCES` in `sky.wgsl` and `HSKY_CYL_SOURCES` in `hifi-sky.wgsl`: `0` the ring's scheme, `1` hero, `2` laptop.
 - `Renderer` calls `setRenderFlags(flags)` on any mounted pass that has it.
 - Page flag `cylinder-light-sources` (`apps/web/src/flags/cylinder-light-sources.ts`), off by default.
-- The shared frame light from the sources (decision `2026-12-11-cylinder-light-sources-in-the-frame-light`): `cylinderSourcesLightInto`, `cylinderSourcesUniforms` and light block kind `LIGHT_KIND_CYLINDER_SOURCES` in `@arcward/light`; `cylinderSourcesLightFill` and `frameLightAtInto` in `packages/render/src/sky/light-compat.ts`, chosen by the render worker under the flag; `ShadowsPass.setRenderFlags` and `frameStarAt` for the shadow star.
+- The shared frame light from the sources (decision `2026-12-11-cylinder-light-sources-in-the-frame-light`): `cylinderSourcesLightInto`, `cylinderSourcesUniforms` and light block kind `LIGHT_KIND_CYLINDER_SOURCES` in `@arcward/light`; `cylinderSourcesLightFill` and `frameLightAtInto` in `packages/render/src/sky/light-compat.ts`, chosen by the render worker under the flag; `ShadowsPass.setRenderFlags` and `frameStarAt` for the shadow star; `frameLightUniforms` and `setRenderFlags` on every pass that samples the light itself, including the hifi atmosphere's prepare pass and lookup tables (`HIFI_MULTI_SCATTER_SCALE_WGSL`) and the M1 atmosphere.
 
 ## Steps
 
@@ -87,6 +314,6 @@ Full-resolution before and after screenshots (flag off, flag on) of the open rin
 
 ## Out of scope
 
-- Passes that sample the light on the CPU or pack their own light block from the ring (`lightAtInto` or `lightUniforms` called directly: the hifi atmosphere's prepare pass and sky-view lookup tables, arch optics, and the effect passes that sample the light at the camera) still follow the ring's scheme; each moves by asking `frameLightAtInto` with the flag.
+- The main-thread page features in `apps/web/src` that sample the ring's light (HUD, audio, overlays, the non-WebGPU fallback) still follow the ring's scheme. Every render pass asks the frame light (`frameLightAtInto`, `frameLightUniforms`) with the flag; `src/sky/frame-light-callers.test.ts` lists the few files that call the scheme directly and why (log `2026-12-11-cylinder-light-sources-remaining-passes`).
 - The star disc of an orbital or squares base ring is still drawn from the scheme. (With an axial lamp present, the scheme's Scheme C source, the axis-line hoop or track sun, is no longer drawn.)
 - Separate lamps for the three strips of the three-strip preset (decision `2026-12-11-cylinder-light-scenario-sources`).
