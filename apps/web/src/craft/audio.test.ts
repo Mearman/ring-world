@@ -104,6 +104,8 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
 
     expect(ctrl.unlockSpy).not.toHaveBeenCalled();
     expect(win.count('pointerdown')).toBe(1);
+    expect(win.count('touchend')).toBe(1);
+    expect(win.count('click')).toBe(1);
     expect(win.count('keydown')).toBe(1);
 
     // Streams CraftTelemetry published on the shared bridge.
@@ -111,15 +113,30 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
     expect(ctrl.updateTelemetrySpy).toHaveBeenCalledTimes(1);
     expect(ctrl.updateTelemetrySpy).toHaveBeenCalledWith(SAMPLE_FLYCYCLE);
 
-    // First user gesture unlocks Web Audio and removes both gesture listeners cleanly.
+    // First pointerdown attempts unlock and keeps touchend/click/keydown armed for iOS WebKit (#4781).
     win.dispatch('pointerdown');
     expect(ctrl.unlockSpy).toHaveBeenCalledTimes(1);
     expect(win.count('pointerdown')).toBe(0);
+    expect(win.count('touchend')).toBe(1);
+    expect(win.count('click')).toBe(1);
+    expect(win.count('keydown')).toBe(1);
+
+    // touchend retries unlock (iOS Safari activation) while keeping click/keydown for scroll guard.
+    win.dispatch('touchend');
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(2);
+    expect(win.count('touchend')).toBe(0);
+    expect(win.count('click')).toBe(1);
+    expect(win.count('keydown')).toBe(1);
+
+    // click settles and detaches all remaining gesture listeners cleanly.
+    win.dispatch('click');
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(3);
+    expect(win.count('click')).toBe(0);
     expect(win.count('keydown')).toBe(0);
 
-    // Subsequent keydown does not double-unlock.
+    // Subsequent keydown does not re-unlock once settled.
     win.dispatch('keydown');
-    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(1);
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(3);
 
     // Switching rings resets craft audio cleanly to silent idle.
     for (const fn of ringListeners) fn();
@@ -230,5 +247,28 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
     expect(() => handle.stop()).not.toThrow();
     expect(ctrl.disposeSpy).toHaveBeenCalledTimes(1);
     expect(() => attachCraftAudio(null as unknown as App).stop()).not.toThrow();
+  });
+
+  it('unlocks immediately on attach and retains iOS gesture retry listeners when unlockOnAttach is true (#4765, #4781)', () => {
+    const win = makeFakeWin();
+    const ctrl = makeFakeController();
+    const app = {} as App;
+    const handle = attachCraftAudio(app, {
+      win,
+      createController: () => ctrl,
+      unlockOnAttach: true,
+    });
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(1);
+    // Async import() may land outside iOS WebKit activation; retry listeners remain until settled or stop().
+    expect(win.count('touchend')).toBe(1);
+    expect(win.count('click')).toBe(1);
+    expect(win.count('keydown')).toBe(1);
+    win.dispatch('click');
+    expect(ctrl.unlockSpy).toHaveBeenCalledTimes(2);
+    expect(win.count('pointerdown')).toBe(0);
+    expect(win.count('touchend')).toBe(0);
+    expect(win.count('click')).toBe(0);
+    expect(win.count('keydown')).toBe(0);
+    handle.stop();
   });
 });

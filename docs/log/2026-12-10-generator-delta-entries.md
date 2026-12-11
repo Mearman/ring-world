@@ -7,3 +7,5 @@ The `apps/web` maps hold display text, so a derived generator cannot simply be s
 Maps that are one string per generator (labels) have no shared fields to inherit and keep their one-line entry. Maps whose entries carry no id field, and the two collector and webmcp catalogues, are handled separately.
 
 Checked locally: `tsc` and `biome` clean, the lineage tests and the 34 test files of the affected web modules pass.
+
+Superseded the same day: upstream merged its own generator lineage with an empty parent table and no `withDerived`, so this fork now uses upstream versions of these maps and the delta entries described above no longer exist in the code.

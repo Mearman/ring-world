@@ -48,7 +48,7 @@ export const ONEILL_CYLINDER_CSS = `
   top: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 24;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -120,7 +120,7 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   top: 108px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 44;
+  z-index: var(--aw-z-hud-popover, 50);
   width: min(460px, calc(100dvw - 24px));
   max-height: min(72dvh, calc(100dvh - 128px));
   box-sizing: border-box;
@@ -594,7 +594,7 @@ function axialCameraPose(sel: CylinderSelection): {
 export interface AttachOneillCylinderOptions {
   /** Skips the pill and inspector, leaving only the controller (the ring picker drives it). */
   readonly headless?: boolean;
-  /** The selection to start in. Default: the `?cylinder=` query, else Rama. */
+  /** The selection to start in. Default: the `?cylinder=` query, else the default cylinder preset. */
   readonly initialSelection?: CylinderSelection;
   readonly document?: Document;
   readonly win?: Window;

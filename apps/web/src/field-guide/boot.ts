@@ -44,7 +44,7 @@ export const FIELD_GUIDE_CSS = `
   position: fixed;
   top: 12px;
   left: 388px;
-  z-index: 36;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
@@ -526,6 +526,8 @@ export interface AttachFieldGuideOptions {
   readonly readDaylight?: () => number | undefined;
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
+  /** Open the Field Guide modal immediately upon attach (used by lazy click / `Alt+Shift+3`). */
+  readonly startOpen?: boolean;
 }
 
 export interface FieldGuideController {
@@ -972,7 +974,7 @@ export function attachFieldGuide(
 
     subEl.textContent = latest.isCylinder
       ? `${latest.ringName} · ${latest.habitatClass} (${latest.effectiveGravityG.toFixed(2)} g · ${latest.stripLabel})`
-      : `${latest.ringName} · Open ${latest.habitatClass} (AGL ${Math.round(latest.aglM)} m)`;
+      : `${latest.ringName} · ${latest.habitatClass} (AGL ${Math.round(latest.aglM)} m)`;
 
     if (bannerClassEl) {
       bannerClassEl.textContent = latest.habitatClass;
@@ -1546,6 +1548,7 @@ export function attachFieldGuide(
   mergeDiscoveries(latest.triggeredMilestones);
   render();
   dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
+  if (opts.startOpen) setOpen(true);
 
   if (sampleMs > 0) {
     timer = setInterval(() => {

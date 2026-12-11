@@ -7,6 +7,7 @@ import { A11Y_SETTINGS_CHANGE_EVENT, A11Y_SETTINGS_STORAGE_KEY } from '@arcward/
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import optionsDrawerFlag from '../flags/options-drawer.ts';
+import { PERF_HUD_CHANGE_EVENT } from '../perf-profiler/toggle.ts';
 import { allFlags, type FeatureFlag } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import {
@@ -23,22 +24,26 @@ import {
   buildFieldPackOverrides,
   buildOptionsReloadFlagList,
   countOptionsByCategory,
+  countRingTravelPackEnabled,
   DEFAULT_OPTIONS_PREFERENCES,
   FIELD_EXPLORATION_PACK_FLAGS,
   filterOptionCatalog,
   GRADUATED_CORE_FLAGS,
   isFieldPackFullyEnabled,
   isOptionOptedOut,
+  isRingTravelPackEnabled,
   loadOptionsPreferences,
   normalizeOptionsPreferences,
   OPTION_CATEGORIES,
   OPTION_TOGGLE_CATALOG,
   OPTIONS_DRAWER_FLAG,
   OPTIONS_STORAGE_KEY,
+  RING_TRAVEL_PACK_FLAGS,
   resolveEffectiveOptionEnabled,
   resolveGraduatedBootFlags,
   resolveWave1BootFlags,
   saveOptionsPreferences,
+  setRingTravelPackEnabled,
   WAVE1_GRADUATED_CORE_FLAGS,
   WAVE2_GRADUATED_CORE_FLAGS,
   WAVE3_GRADUATED_CORE_FLAGS,
@@ -693,6 +698,58 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     }
   });
 
+  it('keeps every catalog defaultOn in exact parity with the real core default (anti-drift across Flag Graduation Waves)', () => {
+    // "Reset to Core Defaults" and `buildOptionsReloadFlagList` (`no-<flag>` opt-outs) both read
+    // `defaultOn`, so it must match what a bare page actually boots. A flag is on by default when
+    // its flag file says `defaultEnabled: true`, when the skeleton boots it (`SKELETON_DEFAULT_FLAGS`,
+    // e.g. the M1.5 hi-fi visual stack), or when this drawer hydrates it (`GRADUATED_CORE_FLAGS`,
+    // e.g. Wave 1 `ui-survey-callouts` / `a11y-settings`).
+    const registeredMap = new Map(allFlags().map((f) => [f.name, f]));
+    const skeletonDefaults = new Set<string>(SKELETON_DEFAULT_FLAGS);
+    const drawerGraduated = new Set<string>(GRADUATED_CORE_FLAGS);
+    const mismatches: string[] = [];
+    let flagFileDefaults = 0;
+
+    for (const item of OPTION_TOGGLE_CATALOG) {
+      const registered = registeredMap.get(item.flag);
+      const flagFileDefault = registered?.defaultEnabled === true;
+      if (flagFileDefault) flagFileDefaults++;
+      const coreDefault =
+        flagFileDefault || skeletonDefaults.has(item.flag) || drawerGraduated.has(item.flag);
+      if (item.defaultOn !== coreDefault) {
+        mismatches.push(`${item.flag}: catalog defaultOn=${item.defaultOn}, core=${coreDefault}`);
+      }
+      // A graduated flag file must never be shown as off-by-default in the drawer.
+      if (flagFileDefault) expect(item.defaultOn, item.flag).toBe(true);
+      // Every catalog entry is either a registered flag file or a skeleton/package default.
+      expect(registered !== undefined || skeletonDefaults.has(item.flag), item.flag).toBe(true);
+    }
+    expect(mismatches).toEqual([]);
+    expect(flagFileDefaults).toBeGreaterThanOrEqual(20);
+
+    // Waves 4–6 graduations that previously drifted (#11657).
+    const byFlag = new Map(OPTION_TOGGLE_CATALOG.map((item) => [item.flag, item]));
+    for (const f of [
+      'world-lab',
+      'sky-arch-beacons',
+      'photo-mode',
+      'audio-director',
+      'sound-mixer',
+    ]) {
+      expect(registeredMap.get(f)?.defaultEnabled, f).toBe(true);
+      expect(byFlag.get(f)?.defaultOn, f).toBe(true);
+    }
+
+    // Disabling a default-on live flag now persists a `no-<flag>` opt-out across reloads.
+    expect(
+      buildOptionsReloadFlagList('', [], {
+        version: 1,
+        flagOverrides: { 'sound-mixer': false, 'photo-mode': false },
+        audioMuted: false,
+      }),
+    ).toEqual(['no-photo-mode', 'no-sound-mixer']);
+  });
+
   it('enforces Wave 2/3 & Field Pack (#2330) catalog uniqueness, immutability, live-vs-reload fidelity, and IP cleanliness (#8544)', () => {
     expect(Object.isFrozen(OPTION_CATEGORIES)).toBe(true);
     expect(Object.isFrozen(OPTION_TOGGLE_CATALOG)).toBe(true);
@@ -701,9 +758,19 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(Object.isFrozen(WAVE3_GRADUATED_CORE_FLAGS)).toBe(true);
     expect(Object.isFrozen(GRADUATED_CORE_FLAGS)).toBe(true);
     expect(Object.isFrozen(FIELD_EXPLORATION_PACK_FLAGS)).toBe(true);
+    expect(Object.isFrozen(RING_TRAVEL_PACK_FLAGS)).toBe(true);
     expect(Object.isFrozen(DEFAULT_OPTIONS_PREFERENCES)).toBe(true);
     expect(Object.isFrozen(DEFAULT_OPTIONS_PREFERENCES.flagOverrides)).toBe(true);
     expect(FIELD_EXPLORATION_PACK_FLAGS).toHaveLength(10);
+    expect(RING_TRAVEL_PACK_FLAGS).toHaveLength(6);
+    expect([...RING_TRAVEL_PACK_FLAGS]).toEqual([
+      'chord-drive',
+      'coriolis-hops',
+      'rim-ascender',
+      'ring-thermals',
+      'hydro-skimmer',
+      'craft',
+    ]);
 
     const validCategories = new Set(OPTION_CATEGORIES.map((c) => c.id));
     const seenIds = new Set<string>();
@@ -745,6 +812,10 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       'ring-minimap': 'Alt+Shift+5',
       'flight-autopilot': 'Alt+Shift+=',
       'ring-thermals': 'L',
+      'chord-drive': 'G / H',
+      'coriolis-hops': 'Alt+Shift+\\',
+      'rim-ascender': "Alt+Shift+'",
+      'hydro-skimmer': 'Alt+Shift+Home',
       'field-journal': 'J',
       'echo-stones': 'N',
       waypoints: 'Shift+M',
@@ -804,6 +875,30 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(filterOptionCatalog('Shift+Z').map((i) => i.flag)).toEqual(['flythrough-tours']);
     expect(filterOptionCatalog('polar sweep').map((i) => i.flag)).toEqual(['thermal-radar']);
     expect(filterOptionCatalog('perf-profiler').map((i) => i.flag)).toEqual(['perf-profiler']);
+    expect(filterOptionCatalog('coriolis', 'craft-exploration').map((i) => i.flag)).toEqual([
+      'coriolis-hops',
+    ]);
+    expect(filterOptionCatalog('sky-track', 'craft-exploration').map((i) => i.flag)).toEqual([
+      'rim-ascender',
+    ]);
+    expect(filterOptionCatalog('hydrofoil', 'craft-exploration').map((i) => i.flag)).toEqual([
+      'hydro-skimmer',
+    ]);
+    expect(filterOptionCatalog('Alt+Shift+Home').map((i) => i.flag)).toEqual(['hydro-skimmer']);
+    expect(filterOptionCatalog('chord-drive').map((i) => i.flag)).toEqual(['chord-drive']);
+
+    // All 6 Ring-Native Travel Mechanics (#173) are in craft-exploration with live applyMode.
+    for (const f of RING_TRAVEL_PACK_FLAGS) {
+      const entry = byFlag.get(f);
+      expect(entry).toBeDefined();
+      expect(entry?.category).toBe('craft-exploration');
+      expect(entry?.applyMode).toBe('live');
+    }
+    expect(byFlag.get('chord-drive')?.defaultOn).toBe(true);
+    // Flag Graduation Wave 7: the three travel mechanics are core defaults (gauges hidden until hotkey).
+    expect(byFlag.get('coriolis-hops')?.defaultOn).toBe(true);
+    expect(byFlag.get('rim-ascender')?.defaultOn).toBe(true);
+    expect(byFlag.get('hydro-skimmer')?.defaultOn).toBe(true);
 
     // Category count badges sum to `all` for empty and filtered queries.
     const allCounts = countOptionsByCategory('');
@@ -824,6 +919,29 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(isFieldPackFullyEnabled(packOn, new Set(), new Set())).toBe(true);
     const packOff = buildFieldPackOverrides(packOn, false);
     expect(isFieldPackFullyEnabled(packOff, new Set(), new Set())).toBe(false);
+
+    // Ring Travel Pack (#173) helpers count and toggle all 6 cleanly (honoring URL opt-outs).
+    // Flag Graduation Wave 7: all 6 travel mechanics are core defaults.
+    expect(countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(6);
+    expect(isRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, new Set(), new Set())).toBe(true);
+    const defaultsOff = setRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, false);
+    expect(countRingTravelPackEnabled(defaultsOff, new Set(), new Set())).toBe(0);
+    expect(isRingTravelPackEnabled(defaultsOff, new Set(), new Set())).toBe(false);
+    const travelOn = setRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, true);
+    expect(countRingTravelPackEnabled(travelOn, new Set(), new Set())).toBe(6);
+    expect(isRingTravelPackEnabled(travelOn, new Set(), new Set())).toBe(true);
+    expect(
+      countRingTravelPackEnabled(travelOn, parseFlags('?flags=no-hydro-skimmer'), new Set()),
+    ).toBe(5);
+    expect(
+      isRingTravelPackEnabled(travelOn, parseFlags('?flags=no-hydro-skimmer'), new Set()),
+    ).toBe(false);
+    const travelOff = setRingTravelPackEnabled(travelOn, false);
+    expect(countRingTravelPackEnabled(travelOff, new Set(), new Set())).toBe(0);
+    expect(isRingTravelPackEnabled(travelOff, new Set(), new Set())).toBe(false);
+    expect(buildOptionsReloadFlagList('', ['craft', 'chord-drive'], travelOff)).toContain(
+      'no-chord-drive',
+    );
   });
 
   it('updates category count badges, clears search on first Escape and closes on second, toggles Field Pack (All 10), and resets to core defaults', () => {
@@ -843,6 +961,9 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       ...WAVE1_GRADUATED_CORE_FLAGS,
       'expedition-journal',
       'ring-thermals',
+      'chord-drive',
+      'coriolis-hops',
+      'rim-ascender',
       'waypoints',
       'eclipse-watch',
       'star-compass',
@@ -967,12 +1088,88 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     expect(loadOptionsPreferences(env.storage)).toEqual(DEFAULT_OPTIONS_PREFERENCES);
     expect(fieldPackBtn?.getAttribute('aria-pressed')).toBe('false');
 
+    // One-click Ring Travel Pack (All 6) sits next to Field Pack & Reset, updates active count badge,
+    // and gracefully skips unregistered `hydro-skimmer` without throwing or queuing reloads.
+    const travelPackBtn = dialog
+      ? findAll(dialog, (e) => e.dataset.role === 'ring-travel-pack-toggle')[0]
+      : undefined;
+    const travelPackBadge = dialog
+      ? findAll(dialog, (e) => e.dataset.role === 'ring-travel-pack-count')[0]
+      : undefined;
+    expect(travelPackBtn).toBeDefined();
+    expect(travelPackBtn?.children[0]?.textContent).toBe('Ring Travel Pack (All 6)');
+    expect(travelPackBtn?.parent).toBe(fieldPackBtn?.parent);
+    // Since Flag Graduation Wave 7 all 6 travel mechanics are core defaults, so the pack starts pressed.
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+
+    // Clicking while all 6 are on turns all 6 off (`0/6`).
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('0/6');
+    // Boot-loaded `craft` (in `app.flags`) queues 1 reload when disabled via the pack.
+    expect(ctrl.pendingReloadCount).toBe(1);
+
+    // Clicking again turns all 6 on (`6/6`), re-activates registered live travel flags, skips unregistered cleanly.
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    expect(ctrl.pendingReloadCount).toBe(0);
+    const savedAfterTravel = loadOptionsPreferences(env.storage);
+    for (const f of RING_TRAVEL_PACK_FLAGS) {
+      expect(savedAfterTravel.flagOverrides[f] ?? true).toBe(true);
+    }
+    expect(applied).toContain('chord-drive');
+    expect(applied).toContain('coriolis-hops');
+    expect(applied).toContain('rim-ascender');
+
+    // Disabling one travel mechanic drops badge to `5/6` and unpresses the pack button.
+    expect(ctrl.toggleOption('coriolis-hops', false)).toBe(false);
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('5/6');
+    expect(stopped).toContain('coriolis-hops');
+
+    // Clicking restores all 6 (`6/6`), then clicking while all 6 are on turns them off and stops the live ones.
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    travelPackBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('false');
+    expect(travelPackBadge?.textContent).toBe('0/6');
+    expect(stopped).toContain('rim-ascender');
+    expect(stopped).toContain('chord-drive');
+    expect(ctrl.pendingReloadCount).toBe(1);
+
+    // Direct controller API + Reset to Core Defaults restores the default `6/6` state cleanly.
+    expect(ctrl.toggleRingTravelPack(true)).toBe(true);
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    expect(ctrl.toggleOption('rim-ascender', false)).toBe(false);
+    expect(travelPackBadge?.textContent).toBe('5/6');
+    resetBtn?.click();
+    expect(travelPackBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(travelPackBadge?.textContent).toBe('6/6');
+    expect(ctrl.pendingReloadCount).toBe(0);
+
     ctrl.stop();
+    expect(ctrl.toggleRingTravelPack(true)).toBe(false);
   });
 
   it('meets search/filter + category count CPU budget (< 0.10 ms real) via measureBudget', async () => {
-    // Real budget: < 0.10 ms/call for live keystroke filtering + category badge counting (Rule 9 10x CI cap = 1.0 ms).
-    const queries = ['', 'minimap', 'Alt+Shift+]', 'thermal', 'compass', 'eclipse', 'perf'];
+    // Real budget: < 0.10 ms/call for live keystroke filtering + category/pack badge counting (Rule 9 10x CI cap = 1.0 ms).
+    const queries = [
+      '',
+      'minimap',
+      'Alt+Shift+]',
+      'thermal',
+      'compass',
+      'eclipse',
+      'perf',
+      'coriolis',
+      'ascender',
+      'hydro-skimmer',
+      'chord-drive',
+    ];
+    const emptySet = new Set<string>();
     const ITERS = 400;
     const m = await measureBudget(
       () => {
@@ -980,6 +1177,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
           const q = queries[i % queries.length] ?? '';
           filterOptionCatalog(q, 'all');
           countOptionsByCategory(q);
+          countRingTravelPackEnabled(DEFAULT_OPTIONS_PREFERENCES, emptySet, emptySet);
         }
       },
       { rounds: 5, warmups: 1, pauseMs: 10 },
@@ -990,5 +1188,62 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
       `[options-drawer/web] filter+count normalised=${perCallMs.toFixed(5)} ms/call (raw=${(m.ms / ITERS).toFixed(5)} ms, factor=${m.runnerFactor.toFixed(2)}, budget=0.10 ms)`,
     );
     expect(perCallMs).toBeLessThan(0.1 * 10);
+  });
+
+  it('shares arcward.options.v1 with the ⚙ Options panel and clears its FPS override when the counter is hidden elsewhere (#4741)', () => {
+    const env = createFakeDom();
+    // ⚙ Options panel keys already in the shared object must survive a Drawer save.
+    env.storage.setItem(
+      OPTIONS_STORAGE_KEY,
+      '{"quality":"low","uiScale":1.5,"showPerfHud":true,"__proto__":{"x":1}}',
+    );
+    const app = {
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      flags: [],
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+    const perfStops: string[] = [];
+    const ctrl = attachOptionsDrawer(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      storage: env.storage,
+      availableFlags: [
+        {
+          name: 'perf-profiler',
+          task: 'perf-profiler',
+          turnsOn: 'fps',
+          apply: () => () => perfStops.push('perf-profiler'),
+        },
+      ],
+    });
+    expect(ctrl.toggleOption('perf-profiler', true)).toBe(true);
+    const raw = JSON.parse(env.storage.getItem(OPTIONS_STORAGE_KEY) ?? '{}');
+    expect(raw).toMatchObject({ quality: 'low', uiScale: 1.5, showPerfHud: true, version: 1 });
+    expect(raw.flagOverrides['perf-profiler']).toBe(true);
+
+    const fire = (detail: unknown) => {
+      for (const fn of env.docListeners.get(PERF_HUD_CHANGE_EVENT) ?? []) {
+        fn({ type: PERF_HUD_CHANGE_EVENT, detail });
+      }
+    };
+    // Its own flag stop and "on" events are ignored (no feedback loop).
+    fire({ active: false, source: 'flag', flag: 'perf-profiler' });
+    fire({ active: true, source: 'option', flag: 'perf-profiler' });
+    expect(loadOptionsPreferences(env.storage).flagOverrides['perf-profiler']).toBe(true);
+    // Chip Off: Drawer override cleared, live flag stopped, panel keys still intact.
+    fire({ active: false, source: 'option', flag: 'perf-profiler' });
+    expect(loadOptionsPreferences(env.storage).flagOverrides['perf-profiler']).toBe(false);
+    expect(perfStops).toEqual(['perf-profiler']);
+    expect(JSON.parse(env.storage.getItem(OPTIONS_STORAGE_KEY) ?? '{}').uiScale).toBe(1.5);
+
+    ctrl.stop();
+    expect(env.docListeners.get(PERF_HUD_CHANGE_EVENT)?.size ?? 0).toBe(0);
+
+    // setItem-only storage still saves (no merge source).
+    const writes: string[] = [];
+    expect(
+      saveOptionsPreferences(DEFAULT_OPTIONS_PREFERENCES, { setItem: (_k, v) => writes.push(v) }),
+    ).toBe(true);
+    expect(JSON.parse(writes[0] ?? '{}')).toEqual(DEFAULT_OPTIONS_PREFERENCES);
   });
 });

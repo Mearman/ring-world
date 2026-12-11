@@ -7,7 +7,6 @@ import {
   lineageKeys,
   lineageValues,
   resolveByLineage,
-  withDerived,
 } from './lineage.ts';
 import { getWorldGenerator } from './registry.ts';
 
@@ -24,21 +23,6 @@ describe('generator lineage', () => {
       'root-v1',
     ]);
     expect(generatorLineage('a', { a: 'b', b: 'a' })).toEqual(['a', 'b']);
-  });
-
-  it('adds a derived entry as its ancestor entry with only the delta changed', () => {
-    interface Entry {
-      id: string;
-      label: string;
-      tier: number;
-    }
-    const root: Entry = Object.freeze({ id: 'root-v1', label: 'Root', tier: 2 });
-    const map: Readonly<Record<string, Entry>> = Object.freeze({ 'root-v1': root });
-    const out = withDerived(map, 'id', { 'grandchild-v1': { label: 'Grand' } }, parents);
-    expect(out['grandchild-v1']).toEqual({ id: 'grandchild-v1', label: 'Grand', tier: 2 });
-    expect(out['root-v1']).toBe(root);
-    expect(Object.isFrozen(out)).toBe(true);
-    expect(() => withDerived(map, 'id', { 'other-v1': {} }, parents)).toThrow(RangeError);
   });
 
   it('names only registered generators in the shipped lineage', () => {

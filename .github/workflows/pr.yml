@@ -72,6 +72,9 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # The audio kernels' build.ts --check parity tests shell out to wat2wasm.
+      - name: wabt for the WAT/WASM parity tests
+        run: sudo apt-get install -y --no-install-recommends wabt
       - name: Chromium for browser tests (cached)
         uses: actions/cache@v4
         id: pw
@@ -95,8 +98,14 @@ jobs:
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
-      - name: Tests (affected packages, excluding sharded @arcward/render)
-        run: pnpm exec turbo run test --affected --filter=!@arcward/render --concurrency=3
+      - name: Tests (affected packages, excluding sharded @arcward/render and the visual suite)
+        run: pnpm exec turbo run test --affected --filter=!@arcward/render --filter=!@arcward/tool-bench --concurrency=3
+        env:
+          TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
+          TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}
+      # The software visual baselines are frame-timing sensitive: they pass alone but fail by tens of percent of pixels when other test tasks share the runner, so this suite runs on its own.
+      - name: Visual baselines (affected, run alone)
+        run: pnpm exec turbo run test --affected --filter=@arcward/tool-bench --concurrency=1
         env:
           TURBO_SCM_BASE: ${{ github.event.pull_request.base.sha }}
           TURBO_SCM_HEAD: ${{ github.event.pull_request.head.sha }}

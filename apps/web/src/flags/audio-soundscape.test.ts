@@ -15,11 +15,17 @@ import {
   AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
   AUDIO_SOUNDSCAPE_STATE_EVENT,
 } from '../audio/a11y-bridge.ts';
+import { computeSoundscapeSnapshotParams } from '../audio/soundscape-params.ts';
 import { clearCraftTelemetry, publishCraftTelemetry } from '../craft/bridge.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags } from '../skeleton/wire.ts';
 import { buildRing } from '../world.ts';
-import flag, { computeSoundscapeSnapshotParams } from './audio-soundscape.ts';
+import flag from './audio-soundscape.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 const mathFns = {
   computeCraftAirspeedFactor,
@@ -154,8 +160,10 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/light'),
       import('@arcward/ui'),
       import('@arcward/worldgen'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
       import('../audio/world-probe-fallback.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
   });
 
@@ -247,7 +255,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
     const { win, docEvents, contexts } = fakeEnv();
@@ -283,7 +293,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
     const { docEvents } = fakeEnv();
@@ -333,7 +345,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     const spec = fakeSpec({ widthM: 40_000 });
     const lightDay = {
@@ -842,7 +856,9 @@ describe('audio-soundscape flag math and lifecycle', () => {
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('../audio/soundscape-audio-shim.ts'),
       import('../audio/soundscape-boot.ts'),
+      import('../shared/light-sample-shim.ts'),
     ]);
     vi.useFakeTimers();
     const { win, doc, docAttrs, docEvents, contexts, gains } = fakeEnv(undefined, 'muted');

@@ -43,7 +43,7 @@ export const SHARED_EDITS_HUD_CSS = `
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 14;
+  z-index: 15; /* HUD ladder: resting launcher (#4734) */
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -51,6 +51,9 @@ export const SHARED_EDITS_HUD_CSS = `
   font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   color: #f1f5f9;
   pointer-events: auto;
+}
+.aw-se-root:has(.aw-se-drawer:not([hidden])) {
+  z-index: 50; /* HUD ladder: open non-modal drawer (#4734) */
 }
 :where(
   body:has(.aw-oneill-pill:not([hidden])),
@@ -504,6 +507,8 @@ export interface AttachSharedEditsOptions {
   readonly pollIntervalMs?: number;
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly mountHud?: boolean;
+  /** Open the Shared World Edits drawer immediately upon attach (used by lazy click / `Alt+Shift+X`). */
+  readonly startOpen?: boolean;
 }
 
 /**
@@ -1156,6 +1161,7 @@ export function attachSharedEdits(
   }
 
   client.start();
+  if (safeOpts.startOpen) setOpen(true);
 
   return {
     client,

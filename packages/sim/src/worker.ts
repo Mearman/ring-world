@@ -28,14 +28,26 @@ import {
   writeView,
 } from '@arcward/core';
 import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
+import {
+  ensureGeneratorForSpec,
+  needsWorldGeneratorLoad,
+  type VolumeBrushOp,
+} from '@arcward/worldgen';
 import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
-import { discoverSystems } from './core/systems.ts';
+import {
+  discoverCoreSystems,
+  discoverLazySystems,
+  enabledLazySystems,
+  type LazySystemEntry,
+  sortSystems,
+} from './core/systems-lazy.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, setSpin, teleport } from './core/world.ts';
 import {
@@ -47,6 +59,8 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
+import { diggingEnabled, setWorldDigging } from './digging/state.ts';
+import { applyDigOp, undoWorldDig } from './digging/system.ts';
 import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
@@ -54,12 +68,7 @@ import {
   isFullRingSpec,
   placePlayer,
 } from './player/system.ts';
-import {
-  CRASH_REPLAY_FLAG,
-  captureCrashReplayAnchor,
-  encodeCrashReplay,
-  InputRingBuffer,
-} from './replay/index.ts';
+import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -96,13 +105,21 @@ export interface SimWorkerHandle {
   stop(): void;
 }
 
+export interface SimWorkerOptions {
+  /** Optional override for lazy flag-gated system descriptors (used by tests). */
+  readonly lazySystems?: readonly LazySystemEntry[];
+}
+
+type ReplayModule = typeof import('./replay/index.ts');
+
 interface Running {
   world: World;
   systems: readonly System[];
   input: SnapshotReader;
   view: SnapshotWriter;
   loop: TickLoop;
-  replay: InputRingBuffer | null;
+  replay: InstanceType<ReplayModule['InputRingBuffer']> | null;
+  replayMod: ReplayModule | null;
   craftLastTier: CraftTier;
   craftLastMounted: boolean;
   craftLastBoost: boolean;
@@ -111,18 +128,254 @@ interface Running {
   stopped: boolean;
 }
 
-export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
-  const channel = new Channel<MainToSim, SimToMain>(scope as unknown as PortLike, {
+export interface DiggingSimPortMessage {
+  readonly __arcwardDiggingSimPort: true;
+  readonly port: MessagePort;
+}
+
+export type DiggingSimPortPayload =
+  | { readonly type: 'applyOp'; readonly ringKey?: string; readonly op: VolumeBrushOp }
+  | { readonly type: 'undo'; readonly ringKey?: string }
+  | { readonly type: 'clear'; readonly ringKey?: string }
+  | {
+      readonly type: 'restore';
+      readonly ringKey?: string;
+      readonly ops: readonly VolumeBrushOp[];
+    };
+
+const MAX_DIG_SIM_PENDING = 512;
+const MAX_DIG_SIM_RESTORE_OPS = 2_048;
+const MAX_DIG_SIM_RING_KEY_CHARS = 256;
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isValidDigRingKey(raw: unknown): raw is string {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_DIG_SIM_RING_KEY_CHARS;
+}
+
+/** Type guard identifying private `__arcwardDiggingSimPort` handoff messages. */
+export function isDiggingSimPortMessage(value: unknown): value is DiggingSimPortMessage {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (ownProp(rec, '__arcwardDiggingSimPort') !== true) return false;
+  const port = ownProp(rec, 'port');
+  return (
+    typeof port === 'object' &&
+    port !== null &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
+
+function sanitizeDigSimPayload(raw: unknown): DiggingSimPortPayload | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const type = ownProp(rec, 'type');
+  const rk = ownProp(rec, 'ringKey');
+  if (rk !== undefined && !isValidDigRingKey(rk)) return null;
+  const ringKeyOpt = rk !== undefined ? { ringKey: rk } : {};
+  if (type === 'undo' || type === 'clear') {
+    return { type, ...ringKeyOpt };
+  }
+  if (type === 'applyOp') {
+    const op = ownProp(rec, 'op');
+    if (typeof op !== 'object' || op === null || Array.isArray(op)) return null;
+    return { type: 'applyOp', ...ringKeyOpt, op: op as VolumeBrushOp };
+  }
+  if (type === 'restore') {
+    const ops = ownProp(rec, 'ops');
+    if (!Array.isArray(ops)) return null;
+    return { type: 'restore', ...ringKeyOpt, ops: ops as VolumeBrushOp[] };
+  }
+  return null;
+}
+
+function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
+  const rawScope = scope as unknown as PortLike;
+  const wrappedMap = new Map<(ev: MessageEvent) => void, (ev: MessageEvent) => void>();
+  return {
+    postMessage(msg: unknown, transfer?: Transferable[]) {
+      if (transfer) rawScope.postMessage(msg, transfer);
+      else rawScope.postMessage(msg);
+    },
+    addEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
+      const wrapped = (ev: MessageEvent) => {
+        if (isDiggingSimPortMessage(ev?.data)) return;
+        listener(ev);
+      };
+      wrappedMap.set(listener, wrapped);
+      rawScope.addEventListener?.(type, wrapped);
+    },
+    removeEventListener(type: 'message', listener: (ev: MessageEvent) => void) {
+      const wrapped = wrappedMap.get(listener);
+      if (wrapped) {
+        wrappedMap.delete(listener);
+        rawScope.removeEventListener?.(type, wrapped);
+      } else {
+        rawScope.removeEventListener?.(type, listener);
+      }
+    },
+    start: typeof rawScope.start === 'function' ? () => rawScope.start?.() : undefined,
+  };
+}
+
+export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}): SimWorkerHandle {
+  const channel = new Channel<MainToSim, SimToMain>(createChannelPortSkippingDigPort(scope), {
     types: IN_TYPES,
   });
   let run: Running | null = null;
   let disposed = false;
+  let diggingPort: MessagePort | null = null;
+  let activeDigRingKey: string | null = null;
+  const pendingDigMessages: DiggingSimPortPayload[] = [];
   const inputState: InputState = emptyInputState();
   const scratchInput: InputState = emptyInputState();
   const viewState: ViewState = emptyViewState();
   const consumed: LookConsumed = { x: 0, y: 0 };
   const step: LoopStep = { ticks: 0, droppedMs: 0 };
   const tickHist = obs.hist(tickMetric('sim'));
+
+  const safeRingKeyForDig = (spec: Parameters<typeof ringKey>[0]): string | null => {
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
+  };
+
+  function applyDigOpToLiveWorld(world: World, op: VolumeBrushOp): void {
+    if (!world.ring || !isFullRingSpec(world.ring)) return;
+    const centre = op?.centre;
+    if (
+      !centre ||
+      typeof centre !== 'object' ||
+      !Number.isFinite(centre.ts0) ||
+      !Number.isFinite(centre.s) ||
+      !Number.isFinite(centre.u) ||
+      !Number.isFinite(centre.h)
+    ) {
+      return;
+    }
+    if (!diggingEnabled(world)) {
+      setWorldDigging(world, true);
+    }
+    // Temporarily place view.pos at op.centre (without altering view.prev) so reach-gated
+    // applyDigOp accepts both restored remote edits and edge-of-reach live anchors without
+    // triggering a false teleport in player/system.ts.
+    const pos = world.view.pos;
+    const savedTs0 = pos.ts0;
+    const savedS = pos.s;
+    const savedU = pos.u;
+    const savedH = pos.h;
+    pos.ts0 = centre.ts0;
+    pos.s = centre.s;
+    pos.u = centre.u;
+    pos.h = centre.h;
+    try {
+      applyDigOp(world, op, { ignoreCadence: true });
+    } finally {
+      pos.ts0 = savedTs0;
+      pos.s = savedS;
+      pos.u = savedU;
+      pos.h = savedH;
+    }
+  }
+
+  function handleDigSimPayload(msg: DiggingSimPortPayload): void {
+    if (disposed) return;
+    if (!run?.world.ring || !isFullRingSpec(run.world.ring)) {
+      if (pendingDigMessages.length >= MAX_DIG_SIM_PENDING) {
+        pendingDigMessages.shift();
+      }
+      pendingDigMessages.push(msg);
+      return;
+    }
+    if (
+      msg.ringKey !== undefined &&
+      activeDigRingKey !== null &&
+      msg.ringKey !== activeDigRingKey
+    ) {
+      return;
+    }
+    const { world } = run;
+    switch (msg.type) {
+      case 'applyOp':
+        applyDigOpToLiveWorld(world, msg.op);
+        break;
+      case 'undo':
+        if (diggingEnabled(world)) {
+          undoWorldDig(world);
+        }
+        break;
+      case 'clear':
+        setWorldDigging(world, false);
+        setWorldDigging(world, true);
+        break;
+      case 'restore': {
+        setWorldDigging(world, false);
+        setWorldDigging(world, true);
+        const limit = Math.min(msg.ops.length, MAX_DIG_SIM_RESTORE_OPS);
+        for (let i = 0; i < limit; i++) {
+          const op = msg.ops[i];
+          if (op) applyDigOpToLiveWorld(world, op);
+        }
+        break;
+      }
+    }
+  }
+
+  const onDiggingPortMessage = (ev: MessageEvent): void => {
+    const clean = sanitizeDigSimPayload(ev?.data);
+    if (clean) handleDigSimPayload(clean);
+  };
+
+  const closeDiggingPort = (): void => {
+    if (!diggingPort) return;
+    const prev = diggingPort;
+    diggingPort = null;
+    try {
+      prev.removeEventListener('message', onDiggingPortMessage);
+    } catch {
+      // Ignore stale listener removal errors.
+    }
+    try {
+      prev.close();
+    } catch {
+      // Ignore already-closed ports.
+    }
+  };
+
+  const bindDiggingPort = (port: MessagePort): void => {
+    if (disposed) {
+      try {
+        port.close();
+      } catch {
+        // Ignore already-closed ports.
+      }
+      return;
+    }
+    if (diggingPort === port) return;
+    closeDiggingPort();
+    diggingPort = port;
+    try {
+      port.addEventListener('message', onDiggingPortMessage);
+      port.start?.();
+    } catch {
+      // Isolate stubbed or closed port errors.
+    }
+  };
+
+  const onDiggingPortHandoff = (ev: MessageEvent): void => {
+    if (disposed || !isDiggingSimPortMessage(ev?.data)) return;
+    bindDiggingPort(ev.data.port);
+  };
+
+  try {
+    scope.addEventListener('message', onDiggingPortHandoff as EventListener);
+  } catch {
+    // Isolate worker scope listener registration failures.
+  }
 
   function writeViewSnapshot(r: Running): void {
     const { world } = r;
@@ -163,9 +416,9 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   }
 
   function resetReplayAnchor(r: Running): void {
-    if (!r.replay || !r.world.ring) return;
+    if (!r.replay || !r.replayMod || !r.world.ring) return;
     try {
-      r.replay.reset(captureCrashReplayAnchor(r.world, consumed));
+      r.replay.reset(r.replayMod.captureCrashReplayAnchor(r.world, consumed));
     } catch {
       // Isolate replay anchor capture faults so control messages still complete.
     }
@@ -173,13 +426,13 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
 
   function emitReplaySnapshot(r: Running, id: number): void {
     const safeId = Number.isFinite(id) ? id : 0;
-    if (!r.replay?.hasAnchor) {
+    if (!r.replay?.hasAnchor || !r.replayMod) {
       channel.send({ v: 1, type: 'crashReplay', id: safeId, encoded: '', byteLength: 0 });
       return;
     }
     let encoded = '';
     try {
-      encoded = encodeCrashReplay(r.replay.snapshot());
+      encoded = r.replayMod.encodeCrashReplay(r.replay.snapshot());
     } catch {
       encoded = '';
     }
@@ -301,6 +554,16 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     r.timer = setTimeout(pump, r.loop.msUntilNext());
   }
 
+  function finishStart(currentRun: Running): void {
+    if (disposed || run !== currentRun || currentRun.stopped) return;
+    obs.event('sim.ready', {
+      systems: currentRun.systems.map((s) => s.name),
+      shared: currentRun.view.shared,
+    });
+    channel.send({ v: 1, type: 'ready' });
+    pump();
+  }
+
   function init(msg: SimInit): void {
     if (run || disposed) return;
     if (!msg || typeof msg !== 'object' || !msg.snapshots || typeof msg.snapshots !== 'object') {
@@ -322,14 +585,16 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     const flags = Array.isArray(msg.flags)
       ? msg.flags.filter((f): f is string => typeof f === 'string')
       : [];
-    const replayEnabled = flags.includes(CRASH_REPLAY_FLAG);
-    run = {
-      world: createWorld(flags),
-      systems: discoverSystems(),
+    const world = createWorld(flags);
+    const coreSystems = discoverCoreSystems();
+    const currentRun: Running = {
+      world,
+      systems: coreSystems,
       input,
       view,
       loop: new TickLoop(TICK_HZ),
-      replay: replayEnabled ? new InputRingBuffer() : null,
+      replay: null,
+      replayMod: null,
       craftLastTier: 'none',
       craftLastMounted: false,
       craftLastBoost: false,
@@ -337,15 +602,92 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       timer: undefined,
       stopped: false,
     };
-    obs.event('sim.ready', { systems: run.systems.map((s) => s.name), shared: view.shared });
-    channel.send({ v: 1, type: 'ready' });
-    pump();
+    run = currentRun;
+
+    const lazyEntries = opts.lazySystems ?? discoverLazySystems();
+    const pendingLazy = enabledLazySystems(lazyEntries, world.flags);
+    const needReplay = world.flags.has(CRASH_REPLAY_FLAG);
+
+    if (pendingLazy.length === 0 && !needReplay) {
+      finishStart(currentRun);
+      return;
+    }
+
+    const systemLoads = pendingLazy.map((entry) =>
+      Promise.resolve()
+        .then(() => entry.load())
+        .then(
+          (mod) => ({ entry, mod, error: null as unknown }),
+          (error: unknown) => ({ entry, mod: null, error }),
+        ),
+    );
+    const replayLoad: Promise<ReplayModule | null> = needReplay
+      ? import('./replay/index.ts').catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.replay.load' });
+          return null;
+        })
+      : Promise.resolve(null);
+
+    void Promise.all([Promise.all(systemLoads), replayLoad]).then(([loadedResults, replayMod]) => {
+      if (disposed || run !== currentRun || currentRun.stopped) return;
+      const seenNames = new Set(coreSystems.map((s) => s.name));
+      const extras: System[] = [];
+      for (const res of loadedResults) {
+        if (res.error !== null) {
+          obs.error(res.error, { kind: 'sim.system.load', system: res.entry.id });
+          continue;
+        }
+        const sys = res.mod?.system;
+        if (!sys || typeof sys !== 'object' || typeof sys.tick !== 'function') {
+          obs.error(new Error(`sim system "${res.entry.id}" does not export a valid \`system\``), {
+            kind: 'sim.system.load',
+            system: res.entry.id,
+          });
+          continue;
+        }
+        if (seenNames.has(sys.name)) continue;
+        seenNames.add(sys.name);
+        extras.push(sys);
+      }
+      if (extras.length > 0) {
+        currentRun.systems = sortSystems([...coreSystems, ...extras]);
+      }
+      if (replayMod) {
+        currentRun.replayMod = replayMod;
+        currentRun.replay = new replayMod.InputRingBuffer();
+        if (currentRun.world.ring) resetReplayAnchor(currentRun);
+      }
+      finishStart(currentRun);
+    });
   }
 
   channel.on('init', init);
   channel.on('snapshot', (m) => {
     if (m.name === 'input') run?.input.receive(m);
   });
+  let ringLoadSeq = 0;
+
+  type SetRingMessage = Extract<MainToSim, { type: 'setRing' }>;
+
+  function placePlayerOnRing(targetRun: Running, m: SetRingMessage): void {
+    // Place the player onto generated terrain (or clear flight if altM is above ground)
+    // unless `?flags=fly` explicitly requested starting in debug fly mode.
+    if (!targetRun.world.flags.has('fly') && isFullRingSpec(m.spec)) {
+      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
+      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
+      const searchM = Math.max(512, m.spec.widthM * 0.48);
+      placePlayer(
+        targetRun.world,
+        defaultGroundForRing(m.spec),
+        m.spawn,
+        m.look,
+        m.altM === undefined
+          ? { maxSearchRadiusM: searchM }
+          : { altM: m.altM, maxSearchRadiusM: searchM },
+      );
+    }
+  }
+
   channel.on('setRing', (m) => {
     if (
       !run ||
@@ -363,29 +705,41 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     ) {
       return;
     }
-    const prevRepairs = getArtificialRepairedMask(run.world);
-    setRing(run.world, m.spec, m.spawn, m.look, m.altM);
-    const nextRepairs = getArtificialRepairedMask(run.world);
+    const seq = ++ringLoadSeq;
+    const targetRun = run;
+    const prevRepairs = getArtificialRepairedMask(targetRun.world);
+    setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
+    const nextRepairs = getArtificialRepairedMask(targetRun.world);
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
     }
-    // Place the player onto generated terrain (or clear flight if altM is above ground)
-    // unless `?flags=fly` explicitly requested starting in debug fly mode.
-    if (!run.world.flags.has('fly') && isFullRingSpec(m.spec)) {
-      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
-      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
-      const searchM = Math.max(512, m.spec.widthM * 0.48);
-      placePlayer(
-        run.world,
-        defaultGroundForRing(m.spec),
-        m.spawn,
-        m.look,
-        m.altM === undefined
-          ? { maxSearchRadiusM: searchM }
-          : { altM: m.altM, maxSearchRadiusM: searchM },
-      );
+    const deferGround = needsWorldGeneratorLoad(m.spec);
+    if (!deferGround) {
+      placePlayerOnRing(targetRun, m);
     }
-    resetReplayAnchor(run);
+    activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
+    if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
+      const queued = pendingDigMessages.splice(0);
+      for (let i = 0; i < queued.length; i++) {
+        const item = queued[i];
+        if (item) handleDigSimPayload(item);
+      }
+    }
+    resetReplayAnchor(targetRun);
+
+    if (deferGround) {
+      void ensureGeneratorForSpec(m.spec)
+        .catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.generator.load', generator: m.spec.generator ?? 'auto' });
+        })
+        .then(() => {
+          if (disposed || run !== targetRun || targetRun.stopped || ringLoadSeq !== seq) return;
+          placePlayerOnRing(targetRun, m);
+          writeViewSnapshot(targetRun);
+          sendView(targetRun.world);
+          resetReplayAnchor(targetRun);
+        });
+    }
   });
   channel.on('setTimeScale', (m) => {
     if (!run) return;
@@ -563,6 +917,17 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     },
     stop() {
       disposed = true;
+      pendingDigMessages.length = 0;
+      closeDiggingPort();
+      try {
+        (
+          scope as WorkerScope & {
+            removeEventListener?: (type: string, listener: EventListener) => void;
+          }
+        ).removeEventListener?.('message', onDiggingPortHandoff as EventListener);
+      } catch {
+        // Isolate scope listener cleanup failures.
+      }
       if (run) {
         run.stopped = true;
         clearTimeout(run.timer);

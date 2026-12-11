@@ -5,7 +5,6 @@
 import type { ObsRecord, Quality } from '@arcward/core';
 import type { Sink } from '@arcward/obs';
 import type { WorkerFactory } from '../app.ts';
-import { withBase } from '../base-path.ts';
 import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import { startSkeleton } from '../skeleton/wire.ts';
 import { isSoftwareAdapterInfo } from './collect.ts';
@@ -16,6 +15,7 @@ import {
   SHOT_SETTLE_BASE_MS,
   SHOT_SETTLE_FULL_MS,
 } from './settle.ts';
+import { applyBenchShotCleanView } from './shot-clean-view.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -47,7 +47,7 @@ function targetLocation(search: string): { pathname: string; search: string; has
   if (!rawAddress) {
     return { pathname: location.pathname, search, hash: location.hash };
   }
-  const u = new URL(withBase(rawAddress), location.origin);
+  const u = new URL(rawAddress, location.origin);
   // Forward extra flags if provided on the runner query string.
   const extraFlags = params.get('flags');
   if (extraFlags) {
@@ -89,6 +89,9 @@ const noopHistory: Pick<History, 'replaceState' | 'state'> = {
 const params = new URLSearchParams(runnerSearch);
 const shotOnly = params.get('benchShot') === '1';
 const shotQuality = shotOnly ? ((params.get('quality') as Quality | null) ?? 'high') : undefined;
+// Reference views show the world only (#4739): Clean View (`aw-clean`) hides every HUD pill and
+// panel, including default-on UI flags graduated later (e.g. `ring-minimap`, #4637).
+if (shotOnly) applyBenchShotCleanView(document);
 const app = startSkeleton({
   canvas,
   message,

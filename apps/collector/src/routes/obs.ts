@@ -1,7 +1,15 @@
 import { OBS_MAX_BATCH_BYTES, type ObsBatch } from '@arcward/core';
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
-import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import {
+  json,
+  methodNotAllowed,
+  noContent,
+  parseRequestUrl,
+  readLimited,
+  TooLarge,
+} from '../lib/body.ts';
+import { compactOversizedLoafEvent } from '../lib/crash-loaf.ts';
 import { fingerprint } from '../lib/fingerprint.ts';
 import { scrubAddress, scrubFreeText, scrubJsonValue, shortHash } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
@@ -122,7 +130,16 @@ export async function planBatch(
           });
         }
         break;
-      case 'event':
+      case 'event': {
+        let dataJson: string | null = null;
+        if (r.d !== undefined) {
+          const scrubbed = await scrubJsonValue(r.d, '', 0, MAX_DATA);
+          const candidate = tryBoundedJson(scrubbed, MAX_DATA);
+          dataJson =
+            candidate.overflow && r.n === 'loaf'
+              ? boundedJson(compactOversizedLoafEvent(scrubbed, MAX_DATA), MAX_DATA)
+              : candidate.json;
+        }
         rows.push({
           table: 'events',
           values: {
@@ -132,13 +149,11 @@ export async function planBatch(
             thread: r.th,
             name: r.n,
             t: r.t,
-            data_json:
-              r.d === undefined
-                ? null
-                : boundedJson(await scrubJsonValue(r.d, '', 0, MAX_DATA), MAX_DATA),
+            data_json: dataJson,
           },
         });
         break;
+      }
       case 'error': {
         const message = await scrubFreeText(r.msg, MAX_MESSAGE);
         const stack = r.stack === undefined ? null : await scrubFreeText(r.stack, MAX_STACK);
@@ -182,16 +197,23 @@ export async function planBatch(
 }
 
 /** JSON of `value`, or a valid marker object when its UTF-8 encoding exceeds `max` bytes. */
-function boundedJson(value: unknown, max: number): string {
+function tryBoundedJson(value: unknown, max: number): { json: string; overflow: boolean } {
   let text: string | undefined;
   try {
     text = JSON.stringify(value);
   } catch {
-    return JSON.stringify({ truncated: true, unserializable: true });
+    return { json: JSON.stringify({ truncated: true, unserializable: true }), overflow: true };
   }
-  if (text === undefined) return 'null';
+  if (text === undefined) return { json: 'null', overflow: false };
   const byteLength = UTF8_ENCODER.encode(text).byteLength;
-  return byteLength > max ? JSON.stringify({ truncated: true, length: byteLength }) : text;
+  if (byteLength > max) {
+    return { json: JSON.stringify({ truncated: true, length: byteLength }), overflow: true };
+  }
+  return { json: text, overflow: false };
+}
+
+function boundedJson(value: unknown, max: number): string {
+  return tryBoundedJson(value, max).json;
 }
 
 /** Analytics Engine indexes are at most 96 bytes: long names are replaced by a hash. */
@@ -280,7 +302,7 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
     text = await readLimited(request, OBS_MAX_BATCH_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) return json({ error: 'batch over 64 KB' }, 413);
-    throw e;
+    return json({ error: 'invalid body' }, 400);
   }
   let data: unknown;
   try {
@@ -295,8 +317,9 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
   if (!limiter.take(batch.ctx.session.trim(), now)) return json({ error: 'rate limited' }, 429);
 
   const hasStackError = batch.records.some((r) => r.k === 'error' && r.stack !== undefined);
+  const reqOrigin = parseRequestUrl(request)?.origin;
   const mapStore =
-    hasStackError && env.ASSETS ? getMapStore(env.ASSETS, new URL(request.url).origin) : undefined;
+    hasStackError && env.ASSETS && reqOrigin ? getMapStore(env.ASSETS, reqOrigin) : undefined;
   const plan = await planBatch(batch, env.ENV, now, mapStore);
   if (plan.rows.length > 0) {
     await env.OBS_DB.batch(plan.rows.map((row) => insertStatement(env.OBS_DB, row)));

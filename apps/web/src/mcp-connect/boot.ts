@@ -2,7 +2,7 @@
 // Zero `innerHTML`, `#5106`-compliant CSS (zero `.aw-ui[hidden]`, `body:has(.aw-ui.aw-clean)`),
 // capture-phase `Escape` close, backdrop close, and zero HUD overlap.
 import { obs } from '@arcward/obs';
-import { listWorldGenerators } from '@arcward/worldgen';
+import { listWorldGeneratorMeta } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import {
   hasOpenModalDialog,
@@ -49,7 +49,7 @@ button.aw-mcpc-trigger {
   transform: translateX(-50%);
   max-width: calc(100vw - 24px);
   max-width: calc(100dvw - 24px);
-  z-index: 16;
+  z-index: var(--aw-z-hud-pill, 15);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -587,7 +587,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
 
   function liveWorldGeneratorCount(): number {
     try {
-      return listWorldGenerators().length;
+      return listWorldGeneratorMeta().length;
     } catch {
       return 26;
     }
