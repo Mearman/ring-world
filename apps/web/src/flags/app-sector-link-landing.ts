@@ -15,6 +15,9 @@ export const SECTOR_LINK_LANDING_FLAG = 'app-sector-link-landing';
 const flag: FeatureFlag = {
   name: SECTOR_LINK_LANDING_FLAG,
   task: 'app-sector-link-landing',
+  // Links land in front of something worth seeing; on by default since 2026-12-11 (decision
+  // 2026-12-11-flags-on-as-much-as-possible). `?flags=no-app-sector-link-landing` switches it off.
+  defaultEnabled: true,
   turnsOn:
     'Land sector links and bare ring links 50-300 m in front of the sector best notable feature, facing it',
   apply(app: App) {
@@ -39,9 +42,12 @@ const flag: FeatureFlag = {
     const ac = new AbortController();
     let userActed = false;
     const win = typeof window !== 'undefined' ? window : null;
+    let offRing: (() => void) | undefined;
     const removeInputListeners = () => {
       win?.removeEventListener('keydown', onUserInput);
       win?.removeEventListener('pointerdown', onUserInput);
+      offRing?.();
+      offRing = undefined;
     };
     const onUserInput = () => {
       userActed = true;
@@ -51,6 +57,7 @@ const flag: FeatureFlag = {
     };
     win?.addEventListener('keydown', onUserInput, { passive: true, once: true });
     win?.addEventListener('pointerdown', onUserInput, { passive: true, once: true });
+    offRing = app.onRingChange?.(() => onUserInput());
 
     void import('../integration/start-view.ts')
       .then(({ createSectorFeatureWorkerPool, findSectorLandingPlace }) => {
@@ -65,6 +72,8 @@ const flag: FeatureFlag = {
       .then(
         (res) => {
           if (!res || ac.signal.aborted || userActed || !res.feature) return;
+          if (app.spec !== spec) return;
+          if (app.readCurrentView?.()?.mode === 'fly') return;
           const { place } = res;
           const setRing: MainToSim = {
             v: 1,

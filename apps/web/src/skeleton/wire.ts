@@ -17,6 +17,7 @@ import {
 } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+import { startsOnLowQuality } from './low-start.ts';
 
 export { BARE_ROOT_LAZY_WORKER_FLAGS };
 
@@ -49,6 +50,121 @@ export const M15_HIFI_VISUAL_FLAGS: readonly string[] = [
 const M15_HIFI_VISUAL_SET = new Set<string>(M15_HIFI_VISUAL_FLAGS);
 
 /**
+ * M3 "The Living Ring", on by default since 2026-12-11 (decision
+ * `2026-12-11-flags-on-as-much-as-possible`, issue #4853): wildlife, the seasonal ecology
+ * field, weather with rain and snow, plants on the arch, caves and their lighting, and the
+ * terminator's dawn and dusk weather. Each has a page file and a render pass, so the names
+ * must reach the workers; that is why they are listed here and not `defaultEnabled`.
+ *
+ * Not on where the page starts on low quality (phones, `?q=low`, a remembered lighter
+ * choice: `low-start.ts`), because their frame cost has only been measured piecemeal on a
+ * real GPU. `?flags=<name>` switches any of them on anywhere; `?flags=no-<name>` off, and
+ * `?flags=no-living-ring` switches the whole set off at once.
+ */
+export const LIVING_RING_DEFAULT_FLAGS: readonly string[] = [
+  'fauna',
+  'ecology',
+  'weather',
+  'weather-precip',
+  'overview-plants',
+  'underground-caves',
+  'caves-lighting',
+  'terminator-weather',
+];
+
+/**
+ * M2 things to find and leave in the world, on by default since 2026-12-11 (decisions
+ * `2026-12-09-extra-m2-features-kept` and `2026-12-11-flags-on-as-much-as-possible`): 3D
+ * ruins, stations and craft models, trail cairns, echo stones, river bottles and wind
+ * chimes, and the sky signals of living-artefact rings. Each has a render pass, so the
+ * names must reach the workers. Left off a low-quality start like the living ring;
+ * `?flags=no-<name>` switches one off.
+ */
+export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
+  'models',
+  'signal-cairns',
+  'echo-stones',
+  'physical-artifacts',
+  'sky-living-artefact-signals',
+];
+
+/**
+ * Scenery: sky optics, weather wisps, water, ice and geology effects that Antigravity
+ * built and Paul chose to turn on (card, 2026-12-11 16:59 UTC: "Scenery on, tools stay in
+ * panel"; decision `2026-12-11-scenery-extras-on`). Render passes only: no page code and
+ * no controls. Each draws only where and when its phenomenon occurs and skips otherwise.
+ *
+ * Left out on a low-quality start (never phones or Low), and all go at once with
+ * `?flags=no-scenery` or with the M1.5 stack; `?flags=no-<name>` switches one off.
+ * What is NOT in the list, and why, is in the decision record.
+ */
+export const SCENERY_DEFAULT_FLAGS: readonly string[] = [
+  'airglow-limb',
+  'alpine-spindrift',
+  'anticrepuscular-rays',
+  'arch-earthshine',
+  'arch-optics',
+  'axial-beams',
+  'banner-clouds',
+  'blossom-drift',
+  'brash-ice',
+  'caldera-glow',
+  'canopy-mist',
+  'canyon-shimmer',
+  'cirrus-wisps',
+  'cliff-spray',
+  'cloud-glory',
+  'cloud-virga',
+  'coastal-surf',
+  'diamond-dust',
+  'dune-saltation',
+  'endcap-veil',
+  'fog-bow',
+  'galactic-band',
+  'gegenschein',
+  'geothermal-plumes',
+  'glacier-calving',
+  'gorge-spraybows',
+  'green-flash',
+  'halo-sundogs',
+  'iceberg-drift',
+  'lagoon-shafts',
+  'langmuir-foam',
+  'lenticular-caps',
+  'lunar-moonbow',
+  'nacreous-clouds',
+  'noctilucent-clouds',
+  'oneill-mirror-glint',
+  'parhelic-circle',
+  'river-rapids',
+  'salt-mirage',
+  'sand-devils',
+  'sea-phosphor',
+  'sea-smoke',
+  'sky-rainbow',
+  'summit-alpenglow',
+  'sun-glitter',
+  'sun-pillars',
+  'tangent-halo',
+  'twilight-arch',
+  'upper-sprites',
+  'valley-mist',
+  'volcanic-embers',
+  'water-caustics',
+];
+
+/** The umbrella opt-out for `SCENERY_DEFAULT_FLAGS`: `?flags=no-scenery`. */
+export const SCENERY_UMBRELLA = 'scenery';
+
+const SCENERY_SET = new Set<string>(SCENERY_DEFAULT_FLAGS);
+
+/** The umbrella opt-out for `LIVING_RING_DEFAULT_FLAGS`: `?flags=no-living-ring`. */
+export const LIVING_RING_UMBRELLA = 'living-ring';
+
+const LIVING_RING_SET = new Set<string>(LIVING_RING_DEFAULT_FLAGS);
+const WORLD_OBJECTS_SET = new Set<string>(WORLD_OBJECTS_DEFAULT_FLAGS);
+
+/**
  * Flags every worker gets by default; `?flags=no-<flag>` or `?flags=-<flag>` turns one off,
  * and none of them is written into the link. `render-sky` and `render-atmosphere` stay in
  * the list as automatic M1 fallbacks whenever `atmo-hifi` or `render-hifi` is turned off
@@ -73,6 +189,12 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   // pointer with a short side under 500 px. Mouse and keyboard laptops are unchanged.
   'input-touch-and-drag-look',
   'ui-mobile-layout',
+  // M3 (see LIVING_RING_DEFAULT_FLAGS): left out again on a low-quality start.
+  ...LIVING_RING_DEFAULT_FLAGS,
+  // M2 world objects (see WORLD_OBJECTS_DEFAULT_FLAGS): also left out on a low-quality start.
+  ...WORLD_OBJECTS_DEFAULT_FLAGS,
+  // Scenery passes (see SCENERY_DEFAULT_FLAGS): also left out on a low-quality start.
+  ...SCENERY_DEFAULT_FLAGS,
 ];
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
@@ -91,7 +213,18 @@ export function isFlagDisabled(requested: ReadonlySet<string>, flag: string): bo
  *   umbrella preset.
  * - Individual default flags can be disabled via `no-<flag>` or `-<flag>`.
  */
-export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): string[] {
+export interface ResolveDefaultsOptions {
+  /**
+   * True when the page starts on low quality (`startsOnLowQuality`): the defaults that are
+   * kept off low-end devices (`LIVING_RING_DEFAULT_FLAGS`) are then left out.
+   */
+  readonly lowStart?: boolean;
+}
+
+export function resolveSkeletonDefaultFlags(
+  requested: ReadonlySet<string>,
+  options: ResolveDefaultsOptions = {},
+): string[] {
   const safeReq: ReadonlySet<string> =
     requested && typeof requested.has === 'function' ? requested : new Set<string>();
   const hifiRequested = safeReq.has('render-hifi');
@@ -104,8 +237,17 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
       out.push(f);
     }
   };
+  // The living ring draws on top of the M1.5 stack, so it goes when that stack goes; it is
+  // also left off a low-quality start and by its own umbrella opt-out.
+  const livingOff =
+    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, LIVING_RING_UMBRELLA);
+  const sceneryOff =
+    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, SCENERY_UMBRELLA);
   for (const f of SKELETON_DEFAULT_FLAGS) {
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
+    if (livingOff && LIVING_RING_SET.has(f)) continue;
+    if (options?.lowStart === true && WORLD_OBJECTS_SET.has(f)) continue;
+    if (sceneryOff && SCENERY_SET.has(f)) continue;
     if (isFlagDisabled(safeReq, f)) continue;
     add(f);
   }
@@ -116,6 +258,22 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
     }
   }
   return out;
+}
+
+/** `resolveSkeletonDefaultFlags` for this browser and link: asks `startsOnLowQuality` itself. */
+export function resolveBrowserDefaultFlags(
+  requested: ReadonlySet<string>,
+  search: string,
+): string[] {
+  const safeReq: ReadonlySet<string> =
+    requested && typeof requested.has === 'function' ? requested : new Set<string>();
+  let lowStart = false;
+  try {
+    lowStart = startsOnLowQuality(search, safeReq);
+  } catch {
+    lowStart = false;
+  }
+  return resolveSkeletonDefaultFlags(safeReq, { lowStart });
 }
 
 /**
@@ -163,8 +321,9 @@ export function startSkeleton(
   flags: readonly FeatureFlag[] = allFlags(),
 ): Skeleton {
   const loc = opts.location ?? globalThis.location;
-  const requested = parseFlags(typeof loc?.search === 'string' ? loc.search : '');
-  const defaults = resolveSkeletonDefaultFlags(requested);
+  const search = typeof loc?.search === 'string' ? loc.search : '';
+  const requested = parseFlags(search);
+  const defaults = resolveBrowserDefaultFlags(requested, search);
   const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
   const on = flagsOn([...requested, ...defaults], flags);
   const combinedWorkerFlags: string[] = [];
