@@ -19,6 +19,8 @@ const PHONE = { width: 844, height: 390, dpr: 3 } as const;
 const LAPTOP = { width: 1280, height: 720 } as const;
 /** The two flags this task made default; switching both off is main before it. */
 const BEFORE = ['no-input-touch-and-drag-look', 'no-ui-mobile-layout'];
+/** Default flags that move the start view after boot (on by default since 2026-12-11). */
+const STILL = ['no-first-light', 'no-app-sector-link-landing'];
 
 let sk: Skeleton | undefined;
 let emulating = false;
@@ -349,11 +351,22 @@ function overlayLayout(): Record<string, string> {
   for (const el of document.querySelectorAll<HTMLElement>('#arcward-ui [data-panel]')) {
     const name = el.dataset.panel ?? '?';
     const cs = getComputedStyle(el);
-    if (el.hidden || cs.display === 'none') {
+    const r = el.getBoundingClientRect();
+    // Treat panels hidden via CSS visibility/opacity or collapsed to zero area (for example,
+    // dormant telemetry panels collapsed by `contextual-hud` with `max-height: 0; opacity: 0;
+    // visibility: hidden; transform: translateY(4px)`) as hidden so mid-transition 4 px shifts
+    // on invisible 0-height boxes never cause false layout diffs (#4838). `audio-captions` stays
+    // anchored at bottom with 0 height until its first cue pill arrives, so keep its anchor check.
+    if (
+      el.hidden ||
+      cs.display === 'none' ||
+      cs.visibility === 'hidden' ||
+      Number(cs.opacity) === 0 ||
+      (name !== 'audio-captions' && (r.width <= 0 || r.height <= 0))
+    ) {
       out[name] = 'hidden';
       continue;
     }
-    const r = el.getBoundingClientRect();
     const q = (v: number) => Math.round(v / 4) * 4;
     // The perf HUD grows downward with what it has measured so far; audio-captions grows upward
     // from its fixed bottom anchor as async soundscape/audio-director caption pills arrive.
@@ -366,6 +379,20 @@ function overlayLayout(): Record<string, string> {
           : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
   }
   return out;
+}
+
+/** True while any overlay panel still has a running finite CSS transition or animation (#4838). */
+function hasFinitePanelAnimation(): boolean {
+  for (const el of document.querySelectorAll<HTMLElement>('#arcward-ui [data-panel]')) {
+    if (typeof el.getAnimations !== 'function') continue;
+    for (const anim of el.getAnimations()) {
+      if (anim.playState !== 'running') continue;
+      const timing = anim.effect?.getComputedTiming?.();
+      if (timing && timing.iterations === Number.POSITIVE_INFINITY) continue;
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Whether this browser can present WebGPU frames to a canvas (not on GitHub's runners). */
@@ -409,9 +436,47 @@ async function laptopPage(search: string) {
     20_000,
     'the overlay',
   );
+  // Wait for lazy `contextual-hud` to finish its dynamic import and mark `<html>` active so
+  // dormant panels (`caves-hud`, `craft`, `thermals`, `weather-hud`) settle identically on
+  // cold-cache and warm-cache boots (#4838).
+  if (p.sk.flags.some((f) => f.name === 'contextual-hud')) {
+    await until(
+      () => document.documentElement.getAttribute('data-chud-active') === 'true',
+      15_000,
+      'contextual-hud to attach',
+    );
+  }
+  // Wait for the first sim `view` message to reach the overlay so `[data-panel="mode"]` has
+  // populated its inline readout (`252 px -> 348 px`) on both boots before measuring (#4838).
+  if (p.sk.app.sim) {
+    await until(
+      () => {
+        if (p.views.length === 0) return false;
+        const ro = document.querySelector<HTMLElement>(
+          '[data-panel="mode"] [data-role="mode-readout"]',
+        );
+        return ro !== null && !ro.hidden && (ro.textContent ?? '').trim().length > 0;
+      },
+      20_000,
+      'the first sim view and mode readout',
+    );
+  }
   const frame = await Promise.race([p.sk.app.firstFrame, sleep(20_000).then(() => -1)]);
   await new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
-  const layout = overlayLayout();
+  // Panels arrive lazily and animate over 220 ms CSS transitions (`contextual-hud`), so read the
+  // layout only once all finite panel animations have finished and two consecutive captures 250 ms
+  // apart match (#4838).
+  let layout = overlayLayout();
+  let stableRuns = 0;
+  for (let i = 0; i < 24; i++) {
+    await sleep(250);
+    const next = overlayLayout();
+    const animating = hasFinitePanelAnimation();
+    const same = !animating && JSON.stringify(next) === JSON.stringify(layout);
+    layout = next;
+    stableRuns = same ? stableRuns + 1 : 0;
+    if (stableRuns >= 2) break;
+  }
   const phone = document.querySelector('#arcward-ui .aw-phone') !== null;
   const startStep = document.querySelector('.aw-mobile-start') !== null;
   // The canvas box (the drawing buffer belongs to the render worker once transferred).
@@ -430,8 +495,10 @@ describe('a laptop is unchanged (1280x720, mouse)', () => {
     await page.viewport(LAPTOP.width, LAPTOP.height);
     expect(matchMedia('(pointer: coarse)').matches).toBe(false);
     const present = await canPresent();
-    const now = await laptopPage('');
-    const main = await laptopPage(`?flags=${BEFORE.join(',')}`);
+    // Both loads leave out the arrival flags: they move the start view while the page
+    // settles, which changes the live place text (and so panel sizes) from load to load.
+    const now = await laptopPage(`?flags=${STILL.join(',')}`);
+    const main = await laptopPage(`?flags=${[...BEFORE, ...STILL].join(',')}`);
     expect(now.phone).toBe(false);
     expect(now.startStep).toBe(false);
     expect(now.layout['touch-controls'] ?? 'hidden').toBe('hidden');

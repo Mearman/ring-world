@@ -17,9 +17,10 @@ import {
 } from './bare-launchers.ts';
 import { attachSkeletonCrashReportTags } from './crash-report.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
-import { startsOnLowQuality } from './low-start.ts';
+import { type LowStartQualityOptions, startsOnLowQuality } from './low-start.ts';
+import { resolveSceneryLowQualityGateFlags, SCENERY_DEFAULT_FLAGS } from './scenery-defaults.ts';
 
-export { BARE_ROOT_LAZY_WORKER_FLAGS };
+export { BARE_ROOT_LAZY_WORKER_FLAGS, SCENERY_DEFAULT_FLAGS };
 
 /**
  * The verified 16-pass M1.5 visual stack (decision `2026-12-08-default-m15-visual-stack`).
@@ -88,6 +89,11 @@ export const WORLD_OBJECTS_DEFAULT_FLAGS: readonly string[] = [
   'sky-living-artefact-signals',
 ];
 
+/** The umbrella opt-out for `SCENERY_DEFAULT_FLAGS`: `?flags=no-scenery`. */
+export const SCENERY_UMBRELLA = 'scenery';
+
+const SCENERY_SET = new Set<string>(SCENERY_DEFAULT_FLAGS);
+
 /** The umbrella opt-out for `LIVING_RING_DEFAULT_FLAGS`: `?flags=no-living-ring`. */
 export const LIVING_RING_UMBRELLA = 'living-ring';
 
@@ -123,6 +129,8 @@ export const SKELETON_DEFAULT_FLAGS: readonly string[] = [
   ...LIVING_RING_DEFAULT_FLAGS,
   // M2 world objects (see WORLD_OBJECTS_DEFAULT_FLAGS): also left out on a low-quality start.
   ...WORLD_OBJECTS_DEFAULT_FLAGS,
+  // Scenery passes (see SCENERY_DEFAULT_FLAGS): also left out on a low-quality start.
+  ...SCENERY_DEFAULT_FLAGS,
 ];
 
 /** True when `requested` explicitly opts out of `flag` via `no-<flag>` or `-<flag>`. */
@@ -169,10 +177,13 @@ export function resolveSkeletonDefaultFlags(
   // also left off a low-quality start and by its own umbrella opt-out.
   const livingOff =
     options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, LIVING_RING_UMBRELLA);
+  const sceneryOff =
+    options?.lowStart === true || hifiDisabled || isFlagDisabled(safeReq, SCENERY_UMBRELLA);
   for (const f of SKELETON_DEFAULT_FLAGS) {
     if (hifiDisabled && M15_HIFI_VISUAL_SET.has(f)) continue;
     if (livingOff && LIVING_RING_SET.has(f)) continue;
     if (options?.lowStart === true && WORLD_OBJECTS_SET.has(f)) continue;
+    if (sceneryOff && SCENERY_SET.has(f)) continue;
     if (isFlagDisabled(safeReq, f)) continue;
     add(f);
   }
@@ -189,12 +200,13 @@ export function resolveSkeletonDefaultFlags(
 export function resolveBrowserDefaultFlags(
   requested: ReadonlySet<string>,
   search: string,
+  qualityOpts?: LowStartQualityOptions,
 ): string[] {
   const safeReq: ReadonlySet<string> =
     requested && typeof requested.has === 'function' ? requested : new Set<string>();
   let lowStart = false;
   try {
-    lowStart = startsOnLowQuality(search, safeReq);
+    lowStart = startsOnLowQuality(search, safeReq, undefined, qualityOpts);
   } catch {
     lowStart = false;
   }
@@ -248,13 +260,17 @@ export function startSkeleton(
   const loc = opts.location ?? globalThis.location;
   const search = typeof loc?.search === 'string' ? loc.search : '';
   const requested = parseFlags(search);
-  const defaults = resolveBrowserDefaultFlags(requested, search);
+  const defaults = resolveBrowserDefaultFlags(requested, search, {
+    ...(opts.quality !== undefined ? { quality: opts.quality } : {}),
+    ...(opts.preset !== undefined ? { preset: opts.preset } : {}),
+  });
   const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
+  const sceneryGateFlags = resolveSceneryLowQualityGateFlags(requested, defaults);
   const on = flagsOn([...requested, ...defaults], flags);
   const combinedWorkerFlags: string[] = [];
   const seenWorkerFlags = new Set<string>();
   const extraWorkerFlags = Array.isArray(opts.workerFlags) ? opts.workerFlags : [];
-  for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags]) {
+  for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags, ...sceneryGateFlags]) {
     if (!seenWorkerFlags.has(f)) {
       seenWorkerFlags.add(f);
       combinedWorkerFlags.push(f);
