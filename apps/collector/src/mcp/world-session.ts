@@ -1,4 +1,4 @@
-// Stateless deterministic Ringworld + Sim session builder for Remote Headless MCP tools.
+// Stateless deterministic Open Ring + Sim session builder for Remote Headless MCP tools.
 // Resolves `@arcward/ringspec` + `@arcward/worldgen` + `@arcward/sim`, hydrates D1 `world_ops`
 // into the world's `RingCairnLog`/`RingEchoStoneLog`, and provides a zero-`import.meta.glob`
 // headless physics system for `runAutopilotSimulation`.
@@ -37,7 +37,13 @@ import {
   WALK_SPEED_MPS,
   type World,
 } from '@arcward/sim';
-import { groundFor, heightAt, type RingContext, ringContext } from '@arcward/worldgen';
+import {
+  groundFor,
+  heightAt,
+  type RingContext,
+  registerAllWorldGenerators,
+  ringContext,
+} from '@arcward/worldgen';
 import type { Env } from '../env.ts';
 import { parseRingKey, WORLD_REGION_EDGE_M } from '../routes/world-validate.ts';
 
@@ -82,6 +88,7 @@ export function resolveRingRuntime(
 ): CachedRingRuntime | null {
   const key = parseRingKey(rawKey);
   if (!key) return null;
+  registerAllWorldGenerators();
   const cacheKey = overrides
     ? `${key}|${overrides.ends ?? ''}|${overrides.bands ?? ''}|${overrides.generator ?? ''}`
     : key;

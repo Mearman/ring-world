@@ -30,14 +30,24 @@ import {
 import { initObs, installWorkerErrorHooks, nowEpoch, obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
 import { Channel, type PortLike, SnapshotReader, SnapshotWriter } from '@arcward/transport';
-import type { VolumeBrushOp } from '@arcward/worldgen';
+import {
+  ensureGeneratorForSpec,
+  needsWorldGeneratorLoad,
+  type VolumeBrushOp,
+} from '@arcward/worldgen';
 import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas/state.ts';
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
 import { wrapPos } from './core/pos.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
-import { discoverSystems } from './core/systems.ts';
+import {
+  discoverCoreSystems,
+  discoverLazySystems,
+  enabledLazySystems,
+  type LazySystemEntry,
+  sortSystems,
+} from './core/systems-lazy.ts';
 import type { System, World } from './core/types.ts';
 import { createWorld, setMode, setRing, setSpin, teleport } from './core/world.ts';
 import {
@@ -58,12 +68,7 @@ import {
   isFullRingSpec,
   placePlayer,
 } from './player/system.ts';
-import {
-  CRASH_REPLAY_FLAG,
-  captureCrashReplayAnchor,
-  encodeCrashReplay,
-  InputRingBuffer,
-} from './replay/index.ts';
+import { CRASH_REPLAY_FLAG } from './replay/types.ts';
 import { getArtificialRepairedMask, repairArtificialSegment } from './survey/artificial-state.ts';
 import { activeWater, dryWaterState, getWaterState, waterEnabled } from './water/state.ts';
 
@@ -100,13 +105,21 @@ export interface SimWorkerHandle {
   stop(): void;
 }
 
+export interface SimWorkerOptions {
+  /** Optional override for lazy flag-gated system descriptors (used by tests). */
+  readonly lazySystems?: readonly LazySystemEntry[];
+}
+
+type ReplayModule = typeof import('./replay/index.ts');
+
 interface Running {
   world: World;
   systems: readonly System[];
   input: SnapshotReader;
   view: SnapshotWriter;
   loop: TickLoop;
-  replay: InputRingBuffer | null;
+  replay: InstanceType<ReplayModule['InputRingBuffer']> | null;
+  replayMod: ReplayModule | null;
   craftLastTier: CraftTier;
   craftLastMounted: boolean;
   craftLastBoost: boolean;
@@ -207,7 +220,7 @@ function createChannelPortSkippingDigPort(scope: WorkerScope): PortLike {
   };
 }
 
-export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
+export function startSimWorker(scope: WorkerScope, opts: SimWorkerOptions = {}): SimWorkerHandle {
   const channel = new Channel<MainToSim, SimToMain>(createChannelPortSkippingDigPort(scope), {
     types: IN_TYPES,
   });
@@ -403,9 +416,9 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
   }
 
   function resetReplayAnchor(r: Running): void {
-    if (!r.replay || !r.world.ring) return;
+    if (!r.replay || !r.replayMod || !r.world.ring) return;
     try {
-      r.replay.reset(captureCrashReplayAnchor(r.world, consumed));
+      r.replay.reset(r.replayMod.captureCrashReplayAnchor(r.world, consumed));
     } catch {
       // Isolate replay anchor capture faults so control messages still complete.
     }
@@ -413,13 +426,13 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
 
   function emitReplaySnapshot(r: Running, id: number): void {
     const safeId = Number.isFinite(id) ? id : 0;
-    if (!r.replay?.hasAnchor) {
+    if (!r.replay?.hasAnchor || !r.replayMod) {
       channel.send({ v: 1, type: 'crashReplay', id: safeId, encoded: '', byteLength: 0 });
       return;
     }
     let encoded = '';
     try {
-      encoded = encodeCrashReplay(r.replay.snapshot());
+      encoded = r.replayMod.encodeCrashReplay(r.replay.snapshot());
     } catch {
       encoded = '';
     }
@@ -541,6 +554,16 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     r.timer = setTimeout(pump, r.loop.msUntilNext());
   }
 
+  function finishStart(currentRun: Running): void {
+    if (disposed || run !== currentRun || currentRun.stopped) return;
+    obs.event('sim.ready', {
+      systems: currentRun.systems.map((s) => s.name),
+      shared: currentRun.view.shared,
+    });
+    channel.send({ v: 1, type: 'ready' });
+    pump();
+  }
+
   function init(msg: SimInit): void {
     if (run || disposed) return;
     if (!msg || typeof msg !== 'object' || !msg.snapshots || typeof msg.snapshots !== 'object') {
@@ -562,14 +585,16 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     const flags = Array.isArray(msg.flags)
       ? msg.flags.filter((f): f is string => typeof f === 'string')
       : [];
-    const replayEnabled = flags.includes(CRASH_REPLAY_FLAG);
-    run = {
-      world: createWorld(flags),
-      systems: discoverSystems(),
+    const world = createWorld(flags);
+    const coreSystems = discoverCoreSystems();
+    const currentRun: Running = {
+      world,
+      systems: coreSystems,
       input,
       view,
       loop: new TickLoop(TICK_HZ),
-      replay: replayEnabled ? new InputRingBuffer() : null,
+      replay: null,
+      replayMod: null,
       craftLastTier: 'none',
       craftLastMounted: false,
       craftLastBoost: false,
@@ -577,15 +602,92 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
       timer: undefined,
       stopped: false,
     };
-    obs.event('sim.ready', { systems: run.systems.map((s) => s.name), shared: view.shared });
-    channel.send({ v: 1, type: 'ready' });
-    pump();
+    run = currentRun;
+
+    const lazyEntries = opts.lazySystems ?? discoverLazySystems();
+    const pendingLazy = enabledLazySystems(lazyEntries, world.flags);
+    const needReplay = world.flags.has(CRASH_REPLAY_FLAG);
+
+    if (pendingLazy.length === 0 && !needReplay) {
+      finishStart(currentRun);
+      return;
+    }
+
+    const systemLoads = pendingLazy.map((entry) =>
+      Promise.resolve()
+        .then(() => entry.load())
+        .then(
+          (mod) => ({ entry, mod, error: null as unknown }),
+          (error: unknown) => ({ entry, mod: null, error }),
+        ),
+    );
+    const replayLoad: Promise<ReplayModule | null> = needReplay
+      ? import('./replay/index.ts').catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.replay.load' });
+          return null;
+        })
+      : Promise.resolve(null);
+
+    void Promise.all([Promise.all(systemLoads), replayLoad]).then(([loadedResults, replayMod]) => {
+      if (disposed || run !== currentRun || currentRun.stopped) return;
+      const seenNames = new Set(coreSystems.map((s) => s.name));
+      const extras: System[] = [];
+      for (const res of loadedResults) {
+        if (res.error !== null) {
+          obs.error(res.error, { kind: 'sim.system.load', system: res.entry.id });
+          continue;
+        }
+        const sys = res.mod?.system;
+        if (!sys || typeof sys !== 'object' || typeof sys.tick !== 'function') {
+          obs.error(new Error(`sim system "${res.entry.id}" does not export a valid \`system\``), {
+            kind: 'sim.system.load',
+            system: res.entry.id,
+          });
+          continue;
+        }
+        if (seenNames.has(sys.name)) continue;
+        seenNames.add(sys.name);
+        extras.push(sys);
+      }
+      if (extras.length > 0) {
+        currentRun.systems = sortSystems([...coreSystems, ...extras]);
+      }
+      if (replayMod) {
+        currentRun.replayMod = replayMod;
+        currentRun.replay = new replayMod.InputRingBuffer();
+        if (currentRun.world.ring) resetReplayAnchor(currentRun);
+      }
+      finishStart(currentRun);
+    });
   }
 
   channel.on('init', init);
   channel.on('snapshot', (m) => {
     if (m.name === 'input') run?.input.receive(m);
   });
+  let ringLoadSeq = 0;
+
+  type SetRingMessage = Extract<MainToSim, { type: 'setRing' }>;
+
+  function placePlayerOnRing(targetRun: Running, m: SetRingMessage): void {
+    // Place the player onto generated terrain (or clear flight if altM is above ground)
+    // unless `?flags=fly` explicitly requested starting in debug fly mode.
+    if (!targetRun.world.flags.has('fly') && isFullRingSpec(m.spec)) {
+      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
+      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
+      const searchM = Math.max(512, m.spec.widthM * 0.48);
+      placePlayer(
+        targetRun.world,
+        defaultGroundForRing(m.spec),
+        m.spawn,
+        m.look,
+        m.altM === undefined
+          ? { maxSearchRadiusM: searchM }
+          : { altM: m.altM, maxSearchRadiusM: searchM },
+      );
+    }
+  }
+
   channel.on('setRing', (m) => {
     if (
       !run ||
@@ -603,27 +705,17 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
     ) {
       return;
     }
-    const prevRepairs = getArtificialRepairedMask(run.world);
-    setRing(run.world, m.spec, m.spawn, m.look, m.altM);
-    const nextRepairs = getArtificialRepairedMask(run.world);
+    const seq = ++ringLoadSeq;
+    const targetRun = run;
+    const prevRepairs = getArtificialRepairedMask(targetRun.world);
+    setRing(targetRun.world, m.spec, m.spawn, m.look, m.altM);
+    const nextRepairs = getArtificialRepairedMask(targetRun.world);
     if (prevRepairs !== nextRepairs) {
       channel.send({ v: 1, type: 'artificialRepairs', repairedMask: nextRepairs });
     }
-    // Place the player onto generated terrain (or clear flight if altM is above ground)
-    // unless `?flags=fly` explicitly requested starting in debug fly mode.
-    if (!run.world.flags.has('fly') && isFullRingSpec(m.spec)) {
-      // Allow a ring-width coastal search when landing without an explicit alt= so fresh
-      // arrivals over a wide sea still land on dry walkable ground (fresh-start-on-the-ground).
-      const searchM = Math.max(512, m.spec.widthM * 0.48);
-      placePlayer(
-        run.world,
-        defaultGroundForRing(m.spec),
-        m.spawn,
-        m.look,
-        m.altM === undefined
-          ? { maxSearchRadiusM: searchM }
-          : { altM: m.altM, maxSearchRadiusM: searchM },
-      );
+    const deferGround = needsWorldGeneratorLoad(m.spec);
+    if (!deferGround) {
+      placePlayerOnRing(targetRun, m);
     }
     activeDigRingKey = isFullRingSpec(m.spec) ? safeRingKeyForDig(m.spec) : null;
     if (pendingDigMessages.length > 0 && isFullRingSpec(m.spec)) {
@@ -633,7 +725,21 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
         if (item) handleDigSimPayload(item);
       }
     }
-    resetReplayAnchor(run);
+    resetReplayAnchor(targetRun);
+
+    if (deferGround) {
+      void ensureGeneratorForSpec(m.spec)
+        .catch((err: unknown) => {
+          obs.error(err, { kind: 'sim.generator.load', generator: m.spec.generator ?? 'auto' });
+        })
+        .then(() => {
+          if (disposed || run !== targetRun || targetRun.stopped || ringLoadSeq !== seq) return;
+          placePlayerOnRing(targetRun, m);
+          writeViewSnapshot(targetRun);
+          sendView(targetRun.world);
+          resetReplayAnchor(targetRun);
+        });
+    }
   });
   channel.on('setTimeScale', (m) => {
     if (!run) return;
