@@ -357,6 +357,84 @@ describe('runBench cancellation', () => {
   });
 });
 
+describe('runBench ring swaps', () => {
+  it('restarts the path in the new world and drops earlier samples when a ring swap ends it', async () => {
+    const sinks = new Set<Sink>();
+    const fakeHub = {
+      telemetry: false,
+      ctx,
+      setContext() {},
+      addSink(s: Sink) {
+        sinks.add(s);
+      },
+      removeSink(s: Sink) {
+        sinks.delete(s);
+      },
+      addPort() {},
+      flush() {},
+      stop() {},
+    } as unknown as Hub;
+
+    const sent: MainToSim[] = [];
+    const pathDoneListeners = new Set<() => void>();
+    const fakeSim = {
+      send(m: MainToSim) {
+        sent.push(m);
+      },
+      on(type: string, fn: () => void) {
+        if (type !== 'pathDone') return () => {};
+        pathDoneListeners.add(fn);
+        return () => pathDoneListeners.delete(fn);
+      },
+    } as unknown as Channel<SimToMain, MainToSim>;
+    const ringListeners = new Set<() => void>();
+
+    const fakeApp = {
+      hub: fakeHub,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [] },
+      spec: undefined,
+      flags: [],
+      shared: true,
+      render: undefined,
+      sim: fakeSim,
+      started: Promise.resolve(true),
+      firstFrame: Promise.resolve(10),
+      onRingChange(fn: () => void) {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+      stop() {},
+    } as unknown as App;
+
+    const scene = BUILTIN_BENCH_SCENES['great-noon-walk'];
+    expect(scene).toBeDefined();
+    const handle = runBench(fakeApp, scene as NonNullable<typeof scene>, { settleMs: 0 });
+    const followPaths = () => sent.filter((m) => m.type === 'followPath').length;
+    while (followPaths() === 0) await Promise.resolve();
+
+    const hist = (n: string): ObsRecord => ({
+      k: 'hist',
+      n,
+      th: 'render',
+      t: 1000,
+      count: 10,
+      p50: 1,
+      p95: 2,
+      p99: 3,
+      max: 4,
+    });
+    for (const s of sinks) s.write([hist('gpu.before-swap')], ctx);
+    for (const fn of [...ringListeners]) fn();
+    expect(followPaths()).toBe(2);
+    for (const s of sinks) s.write([hist('gpu.after-swap')], ctx);
+    for (const fn of [...pathDoneListeners]) fn();
+
+    const result = await handle.promise;
+    expect(Object.keys(result.hists)).toEqual(['render:gpu.after-swap']);
+    expect(ringListeners.size).toBe(0);
+  });
+});
+
 describe('bench scenes', () => {
   it('defines all four M1 scenes with ascending keyframes', () => {
     expect(Object.keys(BUILTIN_BENCH_SCENES).sort()).toEqual([

@@ -63,16 +63,6 @@ export function runBench(
 
   const promise = (async (): Promise<BenchResult> => {
     const t0 = performance.now();
-    // TEMP DIAG
-    const diag: string[] = [];
-    const dnow = () => (performance.now() - t0).toFixed(0);
-    const offRingDiag = app.onRingChange?.((n) => diag.push(`${dnow()} ring ${n.toClass} spawnH=${n.spawn.h}`));
-    if (offRingDiag) cleanupFns.push(offRingDiag);
-    const sampler = setInterval(() => {
-      const v = app.readLiveView?.();
-      if (v) diag.push(`${dnow()} view h=${v.pos.h.toFixed(0)} s=${v.pos.s.toFixed(0)} u=${v.pos.u.toFixed(0)} yaw=${v.look[0].toFixed(2)} mode=${v.mode}`);
-    }, 1000);
-    cleanupFns.push(() => clearInterval(sampler));
     try {
       const ok = await raceAbort(app.started, ac.signal);
       throwIfStopped();
@@ -83,50 +73,66 @@ export function runBench(
       const firstFrameMs = await waitFirstFrame(app.firstFrame, firstFrameTimeoutMs, ac.signal);
       throwIfStopped();
       if (firstFrameMs !== null) collector.recordFirstFrame(firstFrameMs);
-      diag.push(`${dnow()} firstFrame=${firstFrameMs}`);
 
       app.setQuality(scene.quality);
 
       const sim = app.sim;
+      const sendPath = () =>
+        sim.send({
+          v: 1,
+          type: 'followPath',
+          keyframes: scene.keyframes.map((k) => ({
+            atS: k.atS,
+            pos: { ...k.pos },
+            look: [k.look[0], k.look[1]],
+          })),
+        });
       const pathDone = new Promise<void>((resolve, reject) => {
         if (ac.signal.aborted) {
           reject(new Error('benchmark stopped'));
           return;
         }
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const armTimer = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => {
+            ac.signal.removeEventListener('abort', onAbort);
+            offDone();
+            offRing();
+            reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone`));
+          }, durationMs + pathSlackMs);
+        };
         const onAbort = () => {
           clearTimeout(timer);
           offDone();
+          offRing();
           reject(new Error('benchmark stopped'));
         };
-        const timer = setTimeout(() => {
-          ac.signal.removeEventListener('abort', onAbort);
-          offDone();
-          reject(new Error(`benchmark "${scene.id}" timed out waiting for sim pathDone DIAG ${diag.join(' | ')}`));
-        }, durationMs + pathSlackMs);
         const offDone = sim.on('pathDone', () => {
           clearTimeout(timer);
           ac.signal.removeEventListener('abort', onAbort);
           offDone();
+          offRing();
           resolve();
         });
+        // A live ring swap (`App.updateRing`, e.g. a habitat controller applying the address's `cylinder=` preset once its flag module has loaded) teleports the sim, which ends the scripted path without `pathDone`. The scene's address names the swapped-in world, so the path restarts there and the samples taken before the swap are dropped.
+        const offRing =
+          app.onRingChange?.(() => {
+            collector.discardSamples();
+            armTimer();
+            sendPath();
+          }) ?? (() => {});
+        armTimer();
         ac.signal.addEventListener('abort', onAbort, { once: true });
         cleanupFns.push(() => {
           clearTimeout(timer);
           ac.signal.removeEventListener('abort', onAbort);
           offDone();
+          offRing();
         });
       });
 
-      diag.push(`${dnow()} followPath sent ring=${app.spec?.ringClass} gen=${app.spec?.generator} C=${app.spec?.circumferenceM}`);
-      sim.send({
-        v: 1,
-        type: 'followPath',
-        keyframes: scene.keyframes.map((k) => ({
-          atS: k.atS,
-          pos: { ...k.pos },
-          look: [k.look[0], k.look[1]],
-        })),
-      });
+      sendPath();
 
       await pathDone;
       throwIfStopped();
