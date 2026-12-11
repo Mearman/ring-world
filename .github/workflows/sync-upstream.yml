@@ -77,9 +77,11 @@ jobs:
             git commit --no-edit
           fi
           git push origin "$branch"
-          gh pr create --base main --head "$branch" --label automerge \
+          url="$(gh pr create --base main --head "$branch" \
             --title "chore: merge upstream at $(git rev-parse --short=12 upstream/main)" \
-            --body "Merges upstream main. README.md conflicted on the generated flags count, so its table was regenerated from the merged code."
+            --body "Merges upstream main. README.md conflicted on the generated flags count, so its table was regenerated from the merged code.")"
+          # The label goes on through REST: gh's own label lookup does not find it with this token.
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${url##*/}/labels" -f 'labels[]=automerge' >/dev/null
       - name: Close the conflict issue the action opened
         if: steps.upstream.outcome == 'failure' && success()
         env:
