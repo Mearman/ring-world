@@ -11,7 +11,9 @@ export type GeneratorParents = Readonly<Record<string, string>>;
  * A change that registers a derived generator adds its entry here, for example
  * `'topopolis-v1': 'oneill-habitat-v1'`; every map then serves it from its parent.
  */
-export const GENERATOR_PARENTS: GeneratorParents = Object.freeze({});
+export const GENERATOR_PARENTS: GeneratorParents = Object.freeze({
+  'topopolis-v1': 'oneill-habitat-v1',
+});
 
 /** The generator `id` inherits from, or `undefined` for a root generator (prototype-safe). */
 export function generatorParent(
