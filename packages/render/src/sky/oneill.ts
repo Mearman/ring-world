@@ -107,15 +107,20 @@ export interface CylinderDayClock {
 
 /**
  * Day clock of a ring spec for its cylinder sources: the orbital or artificial scheme's own
- * `dayLengthS` and `phase`, otherwise (squares) one spin `rotationS` from phase 0.
+ * `dayLengthS` and `phase`, otherwise (squares) one spin `rotationS` from phase 0. A scheme's
+ * `phase` is in radians (the light package reads it as `phase / 2 pi` of a day), while a source's
+ * `phase` is a day fraction, so the clock divides by `2 pi` and wraps into `[0, 1)`.
  */
 export function cylinderDayClock(base: RingSpec): CylinderDayClock {
   const light = base.light;
   if (light.kind === 'orbital') {
-    return { dayLengthS: light.orbit.dayLengthS, phase: floorMod(light.orbit.phase, 1) };
+    return { dayLengthS: light.orbit.dayLengthS, phase: floorMod(light.orbit.phase / TWO_PI, 1) };
   }
   if (light.kind === 'artificial') {
-    return { dayLengthS: light.artificial.dayLengthS, phase: floorMod(light.artificial.phase, 1) };
+    return {
+      dayLengthS: light.artificial.dayLengthS,
+      phase: floorMod(light.artificial.phase / TWO_PI, 1),
+    };
   }
   return { dayLengthS: base.rotationS, phase: 0 };
 }

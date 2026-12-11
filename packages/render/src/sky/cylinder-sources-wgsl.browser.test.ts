@@ -1,5 +1,7 @@
-// WebGPU parity test: the WGSL cylinder light-source functions in `@arcward/light` against their
-// float64 CPU functions on a grid of theta and time. Runs one compute thread per sample row.
+// WebGPU parity tests: the WGSL cylinder light-source functions in `@arcward/light` against their
+// float64 CPU functions on a grid of theta and time, and the sky passes' packed-uniform path
+// (`packCylinderSourceUniforms` feeding `cylSkySurfaceLight`, hero and laptop tiers) against the
+// CPU mapping `cylinderSkyLightAt`. Each kernel runs one compute thread per sample row.
 import {
   type AxialLine,
   axialLineIrradiance,
@@ -9,6 +11,13 @@ import {
   windowMirrorState,
 } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
+import {
+  CYLINDER_SOURCE_UNIFORM_FLOATS,
+  CYLINDER_SOURCES_SKY_WGSL,
+  createCylinderSkyLight,
+  cylinderSkyLightAt,
+  packCylinderSourceUniforms,
+} from './cylinder-sources.ts';
 
 /** float32 against float64 on values in [-pi/4, 1], plus a few ulps of `fract` and `cos` error. */
 const UNIT_TOLERANCE = 2e-3;
@@ -175,5 +184,153 @@ describe('cylinderSourcesWgsl (WebGPU)', () => {
     // The grid reaches both lit and dark states, so agreement is not trivially zero against zero.
     expect(litSamples).toBeGreaterThan(0);
     expect(litSamples).toBeLessThan(samples.length);
+  });
+});
+
+const PACKED_KERNEL = /* wgsl */ `
+${CYLINDER_SOURCES_SKY_WGSL}
+
+struct Packed {
+  win: vec4<f32>,
+  lamp: vec4<f32>,
+  clock: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> p: Packed;
+// Rows of (sNorm, 0, 0, 0).
+@group(0) @binding(1) var<storage, read> samples: array<vec4<f32>>;
+// Two rows per sample, hero then laptop: (sunDir.x, sunDir.z, sunVisible, skyLight).
+@group(0) @binding(2) var<storage, read_write> results: array<vec4<f32>>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x >= arrayLength(&samples)) {
+    return;
+  }
+  let sNorm = samples[id.x].x;
+  let hero = cylSkySurfaceLight(p.win, p.lamp, p.clock, sNorm, false);
+  let laptop = cylSkySurfaceLight(p.win, p.lamp, p.clock, sNorm, true);
+  results[id.x * 2u] = vec4<f32>(hero.sunDirLocal.x, hero.sunDirLocal.z, hero.sunVisible, hero.skyLight);
+  results[id.x * 2u + 1u] = vec4<f32>(laptop.sunDirLocal.x, laptop.sunDirLocal.z, laptop.sunVisible, laptop.skyLight);
+}
+`;
+
+async function runPackedKernel(
+  device: GPUDevice,
+  packed: Float32Array,
+  sNorms: readonly number[],
+): Promise<Float32Array> {
+  const input = new Float32Array(sNorms.length * 4);
+  sNorms.forEach((s, i) => {
+    input[i * 4] = s;
+  });
+  const outBytes = input.byteLength * 2;
+  const module = device.createShaderModule({
+    label: 'cylinder-sources-packed',
+    code: PACKED_KERNEL,
+  });
+  const info = await module.getCompilationInfo();
+  expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
+  const pipeline = await device.createComputePipelineAsync({
+    layout: 'auto',
+    compute: { module, entryPoint: 'main' },
+  });
+  const paramBuf = device.createBuffer({
+    size: packed.byteLength,
+    usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(paramBuf, 0, packed);
+  const inBuf = device.createBuffer({
+    size: input.byteLength,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(inBuf, 0, input);
+  const outBuf = device.createBuffer({
+    size: outBytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+  });
+  const readBuf = device.createBuffer({
+    size: outBytes,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const bindGroup = device.createBindGroup({
+    layout: pipeline.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: { buffer: paramBuf } },
+      { binding: 1, resource: { buffer: inBuf } },
+      { binding: 2, resource: { buffer: outBuf } },
+    ],
+  });
+  const enc = device.createCommandEncoder();
+  const pass = enc.beginComputePass();
+  pass.setPipeline(pipeline);
+  pass.setBindGroup(0, bindGroup);
+  pass.dispatchWorkgroups(Math.ceil(sNorms.length / 64));
+  pass.end();
+  enc.copyBufferToBuffer(outBuf, 0, readBuf, 0, outBytes);
+  device.queue.submit([enc.finish()]);
+  await readBuf.mapAsync(GPUMapMode.READ);
+  const out = new Float32Array(readBuf.getMappedRange().slice(0));
+  readBuf.unmap();
+  for (const b of [paramBuf, inBuf, outBuf, readBuf]) b.destroy();
+  return out;
+}
+
+describe('packed cylinder sources in the sky passes (WebGPU)', () => {
+  it('matches cylinderSkyLightAt through the packed uniforms on both tiers, windows and lamp together', async (t) => {
+    const device = await requestTestDevice();
+    if (!device) return t.skip();
+    // Several days in, so the packer's float64 time reduction is exercised.
+    const sources = [windows, lamp];
+    const sNorms: number[] = [];
+    for (let i = 0; i < THETA_STEPS; i++) sNorms.push((i + 0.5) / THETA_STEPS);
+    let litSamples = 0;
+    let darkSamples = 0;
+    for (let ti = 0; ti < TIME_STEPS; ti++) {
+      const timeS = (37 + (ti + 0.37) / TIME_STEPS) * DAY_S;
+      const packed = new Float32Array(CYLINDER_SOURCE_UNIFORM_FLOATS);
+      expect(packCylinderSourceUniforms(sources, RADIUS_M, timeS, packed, 0)).toBe(0);
+      const gpu = await runPackedKernel(device, packed, sNorms);
+      sNorms.forEach((sNorm, i) => {
+        const cpu = cylinderSkyLightAt(sources, RADIUS_M, sNorm, timeS, createCylinderSkyLight());
+        for (const row of [i * 2, i * 2 + 1]) {
+          expect(Math.abs((gpu[row * 4] ?? 0) - cpu.sunDirLocal[0])).toBeLessThan(UNIT_TOLERANCE);
+          expect(Math.abs((gpu[row * 4 + 1] ?? 0) - cpu.sunDirLocal[2])).toBeLessThan(
+            UNIT_TOLERANCE,
+          );
+          expect(Math.abs((gpu[row * 4 + 2] ?? 0) - cpu.sunVisible)).toBeLessThan(UNIT_TOLERANCE);
+          expect(Math.abs((gpu[row * 4 + 3] ?? 0) - cpu.skyLight)).toBeLessThan(UNIT_TOLERANCE);
+        }
+        if (cpu.sunVisible > 0.5 && cpu.sunVisible < 0.99) litSamples++;
+        if (cpu.sunVisible === 0) darkSamples++;
+      });
+    }
+    // The grid reaches partly lit, fully dark and beam-edge states, not zero against zero.
+    expect(litSamples).toBeGreaterThan(0);
+    expect(darkSamples).toBeGreaterThan(0);
+  });
+
+  it('matches on a window-only list (the banded preset) where the laptop closed form replaces the loop', async (t) => {
+    const device = await requestTestDevice();
+    if (!device) return t.skip();
+    const sources = [windows];
+    const sNorms: number[] = [];
+    for (let i = 0; i < 4 * THETA_STEPS; i++) sNorms.push((i + 0.5) / (4 * THETA_STEPS));
+    let edgeSamples = 0;
+    for (const f of [0.26, 0.31, 0.375, 0.5, 0.62, 0.71, 0.745]) {
+      const timeS = (12 + f) * DAY_S;
+      const packed = new Float32Array(CYLINDER_SOURCE_UNIFORM_FLOATS);
+      packCylinderSourceUniforms(sources, RADIUS_M, timeS, packed, 0);
+      const gpu = await runPackedKernel(device, packed, sNorms);
+      sNorms.forEach((sNorm, i) => {
+        const cpu = cylinderSkyLightAt(sources, RADIUS_M, sNorm, timeS, createCylinderSkyLight());
+        const hero = gpu[i * 8 + 2] ?? 0;
+        const laptop = gpu[i * 8 + 6] ?? 0;
+        expect(Math.abs(hero - cpu.sunVisible)).toBeLessThan(UNIT_TOLERANCE);
+        expect(Math.abs(laptop - cpu.sunVisible)).toBeLessThan(UNIT_TOLERANCE);
+        if (cpu.sunVisible > 0.05 && cpu.sunVisible < 0.6) edgeSamples++;
+      });
+    }
+    expect(edgeSamples).toBeGreaterThan(0);
   });
 });

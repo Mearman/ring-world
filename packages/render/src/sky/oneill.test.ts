@@ -256,16 +256,36 @@ describe('O’Neill cylinder light source lists (decision 2026-12-11-cylinder-li
     expect(orbital).not.toBeNull();
     expect(cylinderDayClock(baseRing)).toEqual({
       dayLengthS: orbital?.dayLengthS,
-      phase: orbital?.phase,
+      phase: (orbital?.phase ?? 0) / (2 * Math.PI),
     });
     const artificial = withLightKind(baseRing, 'artificial');
     const art = artificial.light.kind === 'artificial' ? artificial.light.artificial : null;
     expect(cylinderDayClock(artificial)).toEqual({
       dayLengthS: art?.dayLengthS,
-      phase: art?.phase,
+      phase: (art?.phase ?? 0) / (2 * Math.PI),
     });
     const squares = withLightKind(baseRing, 'squares');
     expect(cylinderDayClock(squares)).toEqual({ dayLengthS: squares.rotationS, phase: 0 });
+  });
+
+  it('converts the scheme phase from radians to a day fraction, as the light package reads it', () => {
+    // OrbitalLight.phase and ArtificialLight.phase are radians (safeDayFrac divides by 2 pi).
+    if (baseRing.light.kind !== 'orbital') throw new Error('orbital preset expected');
+    const quarter = {
+      ...baseRing,
+      light: { kind: 'orbital' as const, orbit: { ...baseRing.light.orbit, phase: Math.PI / 2 } },
+    };
+    expect(cylinderDayClock(quarter).phase).toBeCloseTo(0.25, 12);
+    const negative = {
+      ...baseRing,
+      light: { kind: 'orbital' as const, orbit: { ...baseRing.light.orbit, phase: -Math.PI / 2 } },
+    };
+    expect(cylinderDayClock(negative).phase).toBeCloseTo(0.75, 12);
+    const wrapped = {
+      ...baseRing,
+      light: { kind: 'orbital' as const, orbit: { ...baseRing.light.orbit, phase: 5 * Math.PI } },
+    };
+    expect(cylinderDayClock(wrapped).phase).toBeCloseTo(0.5, 12);
   });
 
   it('lights continuous presets with one axial lamp at about one solar constant on the wall', () => {
