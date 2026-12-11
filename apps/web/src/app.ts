@@ -32,6 +32,12 @@ import { defaultBindings, type InputHandle, type InputOptions, startInput } from
 import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { addressPath, stripBase } from './base-path.ts';
+import {
+  classifyRenderFatal,
+  GPU_HELP_NOTE,
+  gpuHelpPlatform,
+  needsGpuHelp,
+} from './gpu-help/text.ts';
 import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
 import {
@@ -878,8 +884,32 @@ export function startApp(opts: AppOptions): App {
       });
       render.on('fatal', (m) => {
         if (stopped) return;
-        show(opts.message, `The renderer stopped: ${m.reason}`, 'error');
-        obs.event('render.fatal', { reason: m.reason });
+        const category = classifyRenderFatal(m.reason);
+        obs.event('render.fatal', { reason: m.reason, category });
+        if (!needsGpuHelp(category)) {
+          show(opts.message, `The renderer stopped: ${m.reason}`, 'error');
+          return;
+        }
+        // No adapter or no device (#4834): a calm note at once, then the troubleshooting
+        // panel in its place. If the panel cannot load, the note stays.
+        show(opts.message, GPU_HELP_NOTE, 'warning');
+        const doc = opts.message?.ownerDocument ?? globalThis.document;
+        const userAgent = globalThis.navigator?.userAgent ?? '';
+        void import('./gpu-help/panel.ts').then(
+          ({ showGpuHelpPanel }) => {
+            if (stopped || !doc) return;
+            const panel = showGpuHelpPanel(doc, {
+              reason: m.reason,
+              category,
+              platform: gpuHelpPlatform(userAgent),
+              userAgent,
+            });
+            if (!panel) return;
+            if (opts.message) opts.message.hidden = true;
+            stops.push(() => panel.remove());
+          },
+          () => {},
+        );
       });
 
       const simWorker = workers('sim', 0);
