@@ -175,6 +175,18 @@ interface PassSlot {
   loadPromise: Promise<PassModule> | null;
 }
 
+/**
+ * A pass whose behaviour depends on render flags beyond its own creation flag (for example the sky
+ * pass under `cylinder-light-sources`). The Renderer calls `setRenderFlags` with the worker's flags
+ * once each time the pass is mounted, before its first `encode`.
+ */
+interface RenderFlagsTarget {
+  setRenderFlags(flags: ReadonlySet<string>): void;
+}
+
+const takesRenderFlags = (p: RenderPass | undefined): p is RenderPass & RenderFlagsTarget =>
+  Boolean(p && typeof (p as Partial<RenderFlagsTarget>).setRenderFlags === 'function');
+
 const takesCraftLookahead = (p: RenderPass): p is RenderPass & CraftLookaheadTarget =>
   typeof (p as Partial<CraftLookaheadTarget>).setCraftLookaheadState === 'function';
 
@@ -1342,6 +1354,7 @@ export class Renderer {
     }
     if (!added) return;
     sortPassesInOrder(this.#passes);
+    this.#applyRenderFlags();
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
     this.#syncSegments();
@@ -1389,6 +1402,7 @@ export class Renderer {
     }
     sortPassesInOrder(this.#passes);
     // Install first, so a pass that throws in setRing below is removed from the live list.
+    this.#applyRenderFlags();
     this.#applyShaderDebugState();
     if (this.#hasCraftState) this.#applyCraftState();
     const activeRing = this.#ring;
@@ -1420,6 +1434,14 @@ export class Renderer {
     if (segments.length > MAX_SEGMENTS) obs.event('render.too-many-passes', { n: names.length });
     this.#timer?.setSegments(segments);
     this.#latestGpuTotalMs = -1;
+  }
+
+  #applyRenderFlags(): void {
+    const flags = this.#opts.flags;
+    for (let i = 0; i < this.#passes.length; i++) {
+      const p = this.#passes[i];
+      if (takesRenderFlags(p)) p.setRenderFlags(flags);
+    }
   }
 
   #applyShaderDebugState(): void {

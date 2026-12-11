@@ -11,7 +11,8 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -403,6 +404,7 @@ export function packCoastalSurfInto(
     anchorCount: number;
     cacheHit: boolean;
   },
+  cylinderSources: boolean,
 ): CoastalSurfPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -478,7 +480,7 @@ export function packCoastalSurfInto(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  lightAtInto(ring as RingSpec, camS, camU, safeTime, scratch.light);
+  frameLightAtInto(ring as RingSpec, camS, camU, safeTime, scratch.light, cylinderSources);
   const sunVis = clamp(override?.sunVisible ?? scratch.light.sunVisible, 0, 1);
   const skyLight = clamp(override?.skyLight ?? scratch.light.skyLight, 0, 1);
   const sunR = clamp(override?.sunColor?.[0] ?? ring.star?.colorRGB?.[0] ?? 1.0, 0.2, 1.5);

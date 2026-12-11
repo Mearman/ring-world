@@ -13,7 +13,8 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample } from '@arcward/light';
+import { frameLightAtInto } from '../sky/light-compat.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -423,6 +424,7 @@ export function packWaterCausticsInto(
   sampler: WaterCausticsHeightSampler | undefined,
   override: WaterCausticsDebugOverride | null,
   resultOut: WaterCausticsPackResult,
+  cylinderSources: boolean,
 ): WaterCausticsPackResult {
   resultOut.skip = true;
   resultOut.reason = 'uninitialized';
@@ -486,7 +488,7 @@ export function packWaterCausticsInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    frameLightAtInto(ring, camS, camU, safeTime, scratch.light, cylinderSources);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];

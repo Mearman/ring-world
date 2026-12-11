@@ -1,8 +1,10 @@
 // Parametric O'Neill cylinder end-cap geometry, reference presets (Island Three, Rama),
 // and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A).
 import {
+  type AxialLine,
   CIRC_QUANTUM_M,
   CYLINDER_CIRC_QUANTUM_M,
+  type CylinderLightSource,
   DEFAULT_RING_ENDS,
   floorMod,
   type RingEnds,
@@ -95,6 +97,75 @@ export function isOneillWindowStrip(
   return p >= 0.5;
 }
 
+/** A cylinder's day: the clock its light sources run on, taken from its base ring spec. */
+export interface CylinderDayClock {
+  /** Seconds in one day, > 0. */
+  readonly dayLengthS: number;
+  /** Day fraction at `timeS = 0`, in [0, 1). */
+  readonly phase: number;
+}
+
+/**
+ * Day clock of a ring spec for its cylinder sources: the orbital or artificial scheme's own
+ * `dayLengthS` and `phase`, otherwise (squares) one spin `rotationS` from phase 0. A scheme's
+ * `phase` is in radians (the light package reads it as `phase / 2 pi` of a day), while a source's
+ * `phase` is a day fraction, so the clock divides by `2 pi` and wraps into `[0, 1)`.
+ */
+export function cylinderDayClock(base: RingSpec): CylinderDayClock {
+  const light = base.light;
+  if (light.kind === 'orbital') {
+    return { dayLengthS: light.orbit.dayLengthS, phase: floorMod(light.orbit.phase / TWO_PI, 1) };
+  }
+  if (light.kind === 'artificial') {
+    return {
+      dayLengthS: light.artificial.dayLengthS,
+      phase: floorMod(light.artificial.phase / TWO_PI, 1),
+    };
+  }
+  return { dayLengthS: base.rotationS, phase: 0 };
+}
+
+/** Wall irradiance, W/m^2, that an axial lamp gives at full output (about one solar constant). */
+const AXIAL_LAMP_WALL_IRRADIANCE_W_M2 = 1_000;
+
+/** Largest beam tilt from a window's normal for 45 degree mirrors, radians. */
+const MIRROR_45_MAX_TILT_RAD = Math.PI / 4;
+
+/**
+ * Sources of a closed cylinder of radius `radiusM` whose circumferential strip count is `bands`:
+ * with window strips (`bands >= 2`) the star enters through them, redirected by 45 degree mirrors;
+ * continuous land (`bands < 2`) has no window to admit the star, so it is lit by one axial lamp.
+ * `axialLineIrradiance` gives `powerWPerM / (2 pi R)` at the wall, so `powerWPerM = E * 2 pi R`
+ * for a full-output wall irradiance `E`. A lamp built from several axial strips is one line
+ * source of the combined power, because the model has no circumferential structure to a lamp.
+ * Strip counts follow `windowBandPairCount`: an odd `bands` n means n pairs, 2n strips.
+ */
+function cylinderSourcesFor(
+  radiusM: number,
+  clock: CylinderDayClock,
+  bands: number,
+): readonly CylinderLightSource[] {
+  const pairs = windowBandPairCount({ ends: 'caps', bands });
+  if (pairs >= 1) {
+    return [
+      {
+        kind: 'sun-through-windows',
+        bands: 2 * pairs,
+        dayLengthS: clock.dayLengthS,
+        phase: clock.phase,
+        maxTiltRad: MIRROR_45_MAX_TILT_RAD,
+      },
+    ];
+  }
+  const lamp: AxialLine = {
+    kind: 'axial-line',
+    powerWPerM: AXIAL_LAMP_WALL_IRRADIANCE_W_M2 * TWO_PI * radiusM,
+    dayLengthS: clock.dayLengthS,
+    phase: clock.phase,
+  };
+  return [lamp];
+}
+
 export type OneillCylinderPresetId = 'island-three' | 'island-three-banded' | 'rama' | 'topopolis';
 
 export interface OneillCylinderPreset {
@@ -108,6 +179,12 @@ export interface OneillCylinderPreset {
   readonly ends: 'caps';
   readonly bands: 1 | 6;
   readonly generator: 'oneill-habitat-v1' | 'oneill-banded-v1' | 'topopolis-v1';
+  /**
+   * Physical light sources for this preset at the given day clock and strip count (decision
+   * 2026-12-11-cylinder-light-scenario-sources): sun through windows where there are window
+   * strips, otherwise one axial lamp sized to this preset's radius.
+   */
+  readonly lightSources: (clock: CylinderDayClock, bands: number) => readonly CylinderLightSource[];
 }
 
 function quantiseCylinderCircumferenceM(radiusM: number): number {
@@ -118,6 +195,10 @@ function quantiseCylinderCircumferenceM(radiusM: number): number {
   );
 }
 
+const ISLAND_THREE_RADIUS_M = 3_200;
+const RAMA_RADIUS_M = 8_000;
+const TOPOPOLIS_RADIUS_M = 88_658;
+
 /** Reference closed O'Neill cylinder presets cited in `docs/design/36-oneill-cylinders.md`. */
 export const ONEILL_CYLINDER_PRESETS: Readonly<
   Record<OneillCylinderPresetId, OneillCylinderPreset>
@@ -127,51 +208,57 @@ export const ONEILL_CYLINDER_PRESETS: Readonly<
     label: 'Island Three',
     summary:
       'O’Neill (1976): 6.4 km diameter × 32 km long, 1 g spin, continuous land & closed end caps',
-    radiusM: 3_200,
+    radiusM: ISLAND_THREE_RADIUS_M,
     widthM: 32_000,
-    circumferenceM: quantiseCylinderCircumferenceM(3_200), // 20,480 m = 5 × 4,096 m
+    circumferenceM: quantiseCylinderCircumferenceM(ISLAND_THREE_RADIUS_M), // 20,480 m = 5 × 4,096 m
     gravityG: 1,
     ends: 'caps',
     bands: 1,
     generator: 'oneill-habitat-v1',
+    lightSources: (clock, bands) => cylinderSourcesFor(ISLAND_THREE_RADIUS_M, clock, bands),
   },
   'island-three-banded': {
     id: 'island-three-banded',
     label: 'Island Three (Banded)',
     summary:
       'O’Neill (1976) Option B: 6.4 km × 32 km, 3 land + 3 window strips with 45° external solar mirrors',
-    radiusM: 3_200,
+    radiusM: ISLAND_THREE_RADIUS_M,
     widthM: 32_000,
-    circumferenceM: quantiseCylinderCircumferenceM(3_200), // 20,480 m = 5 × 4,096 m
+    circumferenceM: quantiseCylinderCircumferenceM(ISLAND_THREE_RADIUS_M), // 20,480 m = 5 × 4,096 m
     gravityG: 1,
     ends: 'caps',
     bands: 6,
     generator: 'oneill-banded-v1',
+    lightSources: (clock, bands) => cylinderSourcesFor(ISLAND_THREE_RADIUS_M, clock, bands),
   },
   rama: {
     id: 'rama',
     label: 'Rama',
     summary: 'Clarke (1973): 16 km diameter × 50 km long, 1 g spin, closed end caps',
-    radiusM: 8_000,
+    radiusM: RAMA_RADIUS_M,
     widthM: 50_000,
-    circumferenceM: quantiseCylinderCircumferenceM(8_000), // 49,152 m = 12 × 4,096 m
+    circumferenceM: quantiseCylinderCircumferenceM(RAMA_RADIUS_M), // 49,152 m = 12 × 4,096 m
     gravityG: 1,
     ends: 'caps',
     bands: 1,
     generator: 'oneill-habitat-v1',
+    // The three axial light strips act as one line source of their combined power.
+    lightSources: (clock, bands) => cylinderSourcesFor(RAMA_RADIUS_M, clock, bands),
   },
   topopolis: {
     id: 'topopolis',
     label: 'Topopolis',
     summary:
       'Heaven’s River: 177 km diameter, a 500 km section, 0.86 g, four meandering rivers and mountain end barriers',
-    radiusM: 88_658,
+    radiusM: TOPOPOLIS_RADIUS_M,
     widthM: 500_000,
-    circumferenceM: quantiseCylinderCircumferenceM(88_658), // 557,056 m = 136 × 4,096 m
+    circumferenceM: quantiseCylinderCircumferenceM(TOPOPOLIS_RADIUS_M), // 557,056 m = 136 × 4,096 m
     gravityG: 0.86,
     ends: 'caps',
     bands: 1,
     generator: 'topopolis-v1',
+    // The central light rod is one line source.
+    lightSources: (clock, bands) => cylinderSourcesFor(TOPOPOLIS_RADIUS_M, clock, bands),
   },
 };
 
@@ -206,6 +293,7 @@ export function buildOneillCylinderRingSpec(
       : preset.bands;
   const generator =
     bands >= 2 && preset.generator === 'oneill-habitat-v1' ? 'oneill-banded-v1' : preset.generator;
+  const lightSources = preset.lightSources(cylinderDayClock(base), bands);
   return {
     ...base,
     radiusM: preset.radiusM,
@@ -218,6 +306,7 @@ export function buildOneillCylinderRingSpec(
     ends: preset.ends,
     bands,
     generator,
+    lightSources,
   };
 }
 
