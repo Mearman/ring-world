@@ -112,3 +112,12 @@ export function lineageValues<T extends object>(
   }
   return out;
 }
+
+/**
+ * A derived generator's entry written as a delta: `parent` with `delta`'s fields replacing its own
+ * (shallow, so nested values the delta omits stay shared with the parent). Returns a frozen copy;
+ * `delta` should include the entry's id field, since the copy otherwise reports the parent's.
+ */
+export function inheritEntry<T extends object>(parent: T, delta: Partial<T>): T {
+  return Object.freeze({ ...parent, ...delta });
+}

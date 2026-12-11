@@ -23,17 +23,18 @@ export {
   needsWorldGeneratorLoad,
   type WorldGeneratorMeta,
 } from './lazy.ts';
+export { limestoneCenotesV1Generator } from './limestone-cenotes-v1.ts';
 export {
   GENERATOR_PARENTS,
+  type GeneratorParents,
   generatorLineage,
   generatorParent,
-  type GeneratorParents,
   hasByLineage,
+  inheritEntry,
   lineageKeys,
   lineageValues,
   resolveByLineage,
 } from './lineage.ts';
-export { limestoneCenotesV1Generator } from './limestone-cenotes-v1.ts';
 export { mangroveDeltasV1Generator } from './mangrove-deltas-v1.ts';
 export { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 export { obsidianSteppesV1Generator } from './obsidian-steppes-v1.ts';
