@@ -9,11 +9,11 @@ import {
   type Quality,
   type QualityPreset,
 } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import { stripBase, withBase } from '../base-path.ts';
 import { parseQualityParam } from '../quality.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { mountLazyFlag } from '../skeleton/frame-yield.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 
 export const FRESH_NAV_KEY = 'arcward.ui.freshNav';
 /** Matches `MIN_SPEED_LOG10`, `MAX_SPEED_LOG10`, and `NOTCHES_PER_DECADE` in `@arcward/sim` (`packages/sim/src/fly/fly.ts`), inlined to keep `@arcward/sim` and `@arcward/worldgen` off the cold-boot main thread. */
@@ -143,7 +143,10 @@ const flag: FeatureFlag = {
       {
         isStopped: () => stopped,
         onError: (e) => {
-          obs.error(e, { kind: 'flag.apply', flag: 'ui-onboarding-and-privacy' });
+          reportLazyImportError(e, 'flag.apply:ui-onboarding-and-privacy', {
+            kind: 'flag.apply',
+            flag: 'ui-onboarding-and-privacy',
+          });
         },
       },
     );
