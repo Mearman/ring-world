@@ -16,6 +16,8 @@ I captured `buildWebEntries(<every allFlags() entry>)` (the entries the Flag Hub
 
 One visible difference: within a milestone the entries are now in flag-name order, not the hand-ordered catalogue order, because a flag file has no position. Adding an `order` field would reintroduce a hand-kept number per file, so I did not.
 
+Checks ran on m3 at the pushed head: `pnpm check` repo checks, web and ui typecheck, biome on the changed files, all web node tests (365 files), the ui flag-hub node and browser tests, the web flag-hub browser test, and `flags:doc` (README unchanged). The one `pnpm check` failure left is `tools/bench` visual baseline comparison (`ref-first-light` and others), which fails identically on the phase 1 head on that host (a different GPU from the baseline's). The IP hygiene ledger moved one `ringworld` match (the "Ringworld Flight" label) from `flag-hub/presets.ts` to `flags/ringworld-flight.ts`.
+
 ## What I left
 
 - `RENDER_PASS_FLAGS` and its parity test in `skeleton/wire.test.ts` stay. `PASS_METADATA` lives in `packages/render/src/frame/passes-lazy.ts` beside the `import.meta.glob('../*/pass.ts')` loader map, and the package exports only its barrel (`"exports": { ".": "./src/index.ts" }`), so any import of it from the boot chunk goes through the barrel. Deriving the mirror cleanly means splitting the metadata into its own module in `packages/render` with a subpath export, which is a change to another package and to its parity test, not a derivation inside `apps/web`.
