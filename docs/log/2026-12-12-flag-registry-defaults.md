@@ -29,6 +29,18 @@ On the phase 2 head I captured `resolveSkeletonDefaultFlags` for 416 inputs: an 
 
 `docs/ops/skeleton.md` ("Adding your flag") says where default-on membership lives, what `defaults` takes and why a render-only default is not a field.
 
+## Entry-chunk and cold-boot bundle cost
+
+Measured with `pnpm --filter @arcward/web build` on an Apple M3, then gzip level 9 and brotli quality 11 over `apps/web/dist/assets/*.js`, on `673cc8ef` (phase 2) against `b9619842` (this change plus the `internal-pixel-cap` flag). "Entry" is the module script `index.html` loads (`main`); "cold" is the 13 files `index.html` loads or preloads, where the flag files and `default-flags.ts` land.
+
+| | phase 2 raw / gzip / brotli | this head raw / gzip / brotli | delta |
+| --- | --- | --- | --- |
+| entry chunk (`main`) | 4,846 / 1,807 / 1,562 B | 4,846 / 1,803 / 1,559 B | 0 / -4 / -3 B |
+| cold-boot files (13) | 475,185 / 156,659 / 134,158 B | 478,385 / 157,397 / 134,791 B | +3,200 / +738 / +633 B |
+| all JS shipped | 19,866,960 / 7,408,310 / 6,485,302 B | 19,870,205 / 7,409,074 / 6,485,737 B | +3,245 / +764 / +435 B |
+
+The `main` entry chunk is unchanged; the `defaults` literals and the policy table are in the shared chunk the flag files are bundled into, which is in the cold-boot set. The cost of this phase is about 0.7 kB gzip (0.6 kB brotli) on cold boot, below the 1 to 2 kB the static estimate gave, because the names it adds metadata to were already in the bundle.
+
 ## `no-internal-pixel-cap` is a registered flag
 
 The renderer's internal pixel budget is on by default and `?flags=no-internal-pixel-cap` turns it off (`packages/render/src/frame/hifi-hooks.ts`). The Flag Hub reads every `no-` token as the opt-out of a listed flag, so the name could not be listed on its own and the guard test carried it as an exemption. It is now a default-on page flag, `internal-pixel-cap` (`defaultEnabled`, with a `hub` listing and no page code), so the hub shows it on and writes `no-internal-pixel-cap` when it is switched off, which is the token the renderer already reads. No renderer code or default changed. The guard test accepts a read of `no-<flag>` when `<flag>` is registered, and the exemption is gone.
