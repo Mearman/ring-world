@@ -18,6 +18,18 @@ One visible difference: within a milestone the entries are now in flag-name orde
 
 Checks ran on m3 at the pushed head: `pnpm check` repo checks, web and ui typecheck, biome on the changed files, all web node tests (365 files), the ui flag-hub node and browser tests, the web flag-hub browser test, and `flags:doc` (README unchanged). The one `pnpm check` failure left is `tools/bench` visual baseline comparison (`ref-first-light` and others), which fails identically on the phase 1 head on that host (a different GPU from the baseline's). The IP hygiene ledger moved one `ringworld` match (the "Ringworld Flight" label) from `flag-hub/presets.ts` to `flags/ringworld-flight.ts`.
 
+## Cold-boot bundle cost
+
+The 99 `hub` literals are part of every flag file, and flag files are eager-globbed into the main chunk, while the catalogue and the description overrides they replace were in lazy chunks. Measured with `pnpm --filter @arcward/web build` on an Apple M3 and `zlib.gzipSync` at level 9 over `apps/web/dist/assets/*.js`, on `0b21c35a` (before this change) against `673cc8ef` (this change plus the earlier review fix); "cold" is the 13 files `index.html` loads or preloads:
+
+| | before | after | delta |
+| --- | --- | --- | --- |
+| cold-boot JS, raw | 459,520 B | 475,185 B | +15,665 B |
+| cold-boot JS, gzip -9 | 152,113 B | 156,671 B | +4,558 B (+3.0%) |
+| all JS, gzip -9 | 7,408,339 B | 7,408,616 B | +277 B |
+
+So about 4.6 kB gzip moves from lazy chunks into every page load, and the total shipped is unchanged within 0.01%. That is the cost of keeping each flag's settings listing in its own file; moving the `hub` data back into a lazily imported module per flag would restore the cold-boot size at the price of one dynamic import per flag file, which this change does not do.
+
 ## What I left
 
 - `RENDER_PASS_FLAGS` and its parity test in `skeleton/wire.test.ts` stay. `PASS_METADATA` lives in `packages/render/src/frame/passes-lazy.ts` beside the `import.meta.glob('../*/pass.ts')` loader map, and the package exports only its barrel (`"exports": { ".": "./src/index.ts" }`), so any import of it from the boot chunk goes through the barrel. Deriving the mirror cleanly means splitting the metadata into its own module in `packages/render` with a subpath export, which is a change to another package and to its parity test, not a derivation inside `apps/web`.
