@@ -10,7 +10,9 @@ import {
 import {
   applySharedColorViewport,
   createSharedColorPipelines,
+  type FlashLimitTarget,
   type HifiFrameContext,
+  notifyPostFlashActive,
   READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
@@ -112,6 +114,8 @@ export class WeatherPass implements RenderPass {
   #usingF16 = false;
   #pendingSpecCount = 0;
   readonly #specWaiters = new Set<() => void>();
+  #reportedFlash = false;
+  #lastFlashTarget: FlashLimitTarget | null = null;
 
   readonly #uniforms = new Float32Array(WEATHER_UNIFORM_FLOATS);
   readonly #uniformsU32 = new Uint32Array(
@@ -294,10 +298,30 @@ export class WeatherPass implements RenderPass {
     this.#seedUnit = weatherSeedUnit(ring.seed);
   }
 
+  #syncPostFlash(ctx: HifiFrameContext | null | undefined, active: boolean): void {
+    if (!active && !this.#reportedFlash) return;
+    const target = ctx ? notifyPostFlashActive(ctx, active, this) : null;
+    if (active) {
+      this.#reportedFlash = true;
+      if (target) this.#lastFlashTarget = target;
+      return;
+    }
+    if (!target) {
+      try {
+        this.#lastFlashTarget?.setFlashActive(false);
+      } catch {
+        // Ignore teardown errors on already-dropped post passes.
+      }
+    }
+    this.#reportedFlash = false;
+    this.#lastFlashTarget = null;
+  }
+
   encode(ctx: FrameContext): void {
     this.lastDrawn = false;
     this.lastCoalesced = false;
     this.lastUploadedBytes = 0;
+    const hifi = ctx as HifiFrameContext | undefined;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -313,30 +337,32 @@ export class WeatherPass implements RenderPass {
       !ctx.frameUniforms ||
       !ctx.depthView
     ) {
+      this.#syncPostFlash(hifi, false);
       return;
     }
 
-    const hifi = ctx as HifiFrameContext;
     const rawW =
-      hifi.targets?.internalWidth !== undefined &&
+      hifi?.targets?.internalWidth !== undefined &&
       Number.isFinite(hifi.targets.internalWidth) &&
       hifi.targets.internalWidth >= 1
         ? hifi.targets.internalWidth
         : ctx.width;
     const rawH =
-      hifi.targets?.internalHeight !== undefined &&
+      hifi?.targets?.internalHeight !== undefined &&
       Number.isFinite(hifi.targets.internalHeight) &&
       hifi.targets.internalHeight >= 1
         ? hifi.targets.internalHeight
         : ctx.height;
     if (!(Number.isFinite(rawW) && rawW > 0) || !(Number.isFinite(rawH) && rawH > 0)) {
+      this.#syncPostFlash(hifi, false);
       return;
     }
 
-    const shared = hifi.sharedColorPass;
+    const shared = hifi?.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     const useShared = Boolean(shared?.encoder && sharedPipe);
     if (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function')) {
+      this.#syncPostFlash(hifi, false);
       return;
     }
 
@@ -372,6 +398,7 @@ export class WeatherPass implements RenderPass {
       this.#visual.lightningFlash <= 1e-4 &&
       !hasCoupledFront
     ) {
+      this.#syncPostFlash(hifi, false);
       return;
     }
 
@@ -447,6 +474,7 @@ export class WeatherPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
+      this.#syncPostFlash(hifi, hasFlash);
       return;
     }
 
@@ -457,8 +485,8 @@ export class WeatherPass implements RenderPass {
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(
         rp,
-        hifi.targets?.internalWidth,
-        hifi.targets?.internalHeight,
+        hifi?.targets?.internalWidth,
+        hifi?.targets?.internalHeight,
         ctx.width,
         ctx.height,
       );
@@ -473,6 +501,7 @@ export class WeatherPass implements RenderPass {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
+    this.#syncPostFlash(hifi, hasFlash && this.lastDrawn);
   }
 
   #pipelineFor(
@@ -533,6 +562,7 @@ export class WeatherPass implements RenderPass {
 
   destroy(): void {
     ++this.#initToken;
+    this.#syncPostFlash(null, false);
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#pipeline = null;

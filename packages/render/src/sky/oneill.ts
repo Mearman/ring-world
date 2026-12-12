@@ -1,5 +1,5 @@
-// Parametric O'Neill cylinder end-cap geometry, reference presets (Island Three, Rama),
-// and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A).
+// Parametric O'Neill cylinder end-cap geometry, reference presets (32 km Continuous/Banded, 50 km Deep, 500 km Topopolis),
+// and shared analytic end-cap WGSL shading for SkyPass & HifiSkyPass (#2219 Option A, #4855).
 import {
   type AxialLine,
   CIRC_QUANTUM_M,
@@ -166,7 +166,17 @@ function cylinderSourcesFor(
   return [lamp];
 }
 
-export type OneillCylinderPresetId = 'island-three' | 'island-three-banded' | 'rama' | 'topopolis';
+export type OneillCylinderPresetId =
+  | 'closed-cylinder'
+  | 'banded-cylinder'
+  | 'deep-cylinder'
+  | 'topopolis';
+
+export type OneillCylinderPresetAliasId =
+  | OneillCylinderPresetId
+  | 'island-three'
+  | 'island-three-banded'
+  | 'rama';
 
 export interface OneillCylinderPreset {
   readonly id: OneillCylinderPresetId;
@@ -195,72 +205,90 @@ function quantiseCylinderCircumferenceM(radiusM: number): number {
   );
 }
 
-const ISLAND_THREE_RADIUS_M = 3_200;
-const RAMA_RADIUS_M = 8_000;
+const CLOSED_CYLINDER_RADIUS_M = 3_200;
+const DEEP_CYLINDER_RADIUS_M = 8_000;
 const TOPOPOLIS_RADIUS_M = 88_658;
 
-/** Reference closed O'Neill cylinder presets cited in `docs/design/36-oneill-cylinders.md`. */
-export const ONEILL_CYLINDER_PRESETS: Readonly<
-  Record<OneillCylinderPresetId, OneillCylinderPreset>
-> = {
-  'island-three': {
-    id: 'island-three',
-    label: 'Island Three',
-    summary:
-      'O’Neill (1976): 6.4 km diameter × 32 km long, 1 g spin, continuous land & closed end caps',
-    radiusM: ISLAND_THREE_RADIUS_M,
-    widthM: 32_000,
-    circumferenceM: quantiseCylinderCircumferenceM(ISLAND_THREE_RADIUS_M), // 20,480 m = 5 × 4,096 m
-    gravityG: 1,
-    ends: 'caps',
-    bands: 1,
-    generator: 'oneill-habitat-v1',
-    lightSources: (clock, bands) => cylinderSourcesFor(ISLAND_THREE_RADIUS_M, clock, bands),
-  },
-  'island-three-banded': {
-    id: 'island-three-banded',
-    label: 'Island Three (Banded)',
-    summary:
-      'O’Neill (1976) Option B: 6.4 km × 32 km, 3 land + 3 window strips with 45° external solar mirrors',
-    radiusM: ISLAND_THREE_RADIUS_M,
-    widthM: 32_000,
-    circumferenceM: quantiseCylinderCircumferenceM(ISLAND_THREE_RADIUS_M), // 20,480 m = 5 × 4,096 m
-    gravityG: 1,
-    ends: 'caps',
-    bands: 6,
-    generator: 'oneill-banded-v1',
-    lightSources: (clock, bands) => cylinderSourcesFor(ISLAND_THREE_RADIUS_M, clock, bands),
-  },
-  rama: {
-    id: 'rama',
-    label: 'Rama',
-    summary: 'Clarke (1973): 16 km diameter × 50 km long, 1 g spin, closed end caps',
-    radiusM: RAMA_RADIUS_M,
-    widthM: 50_000,
-    circumferenceM: quantiseCylinderCircumferenceM(RAMA_RADIUS_M), // 49,152 m = 12 × 4,096 m
-    gravityG: 1,
-    ends: 'caps',
-    bands: 1,
-    generator: 'oneill-habitat-v1',
-    // The three axial light strips act as one line source of their combined power.
-    lightSources: (clock, bands) => cylinderSourcesFor(RAMA_RADIUS_M, clock, bands),
-  },
-  topopolis: {
-    id: 'topopolis',
-    label: 'Topopolis',
-    summary:
-      'Heaven’s River: 177 km diameter, a 500 km section, 0.86 g, four meandering rivers and mountain end barriers',
-    radiusM: TOPOPOLIS_RADIUS_M,
-    widthM: 500_000,
-    circumferenceM: quantiseCylinderCircumferenceM(TOPOPOLIS_RADIUS_M), // 557,056 m = 136 × 4,096 m
-    gravityG: 0.86,
-    ends: 'caps',
-    bands: 1,
-    generator: 'topopolis-v1',
-    // The central light rod is one line source.
-    lightSources: (clock, bands) => cylinderSourcesFor(TOPOPOLIS_RADIUS_M, clock, bands),
-  },
+const CLOSED_CYLINDER_PRESET: OneillCylinderPreset = {
+  id: 'closed-cylinder',
+  label: 'Closed Cylinder',
+  summary: '6.4 km diameter × 32 km long, 1 g spin, continuous land & closed end caps',
+  radiusM: CLOSED_CYLINDER_RADIUS_M,
+  widthM: 32_000,
+  circumferenceM: quantiseCylinderCircumferenceM(CLOSED_CYLINDER_RADIUS_M), // 20,480 m = 5 × 4,096 m
+  gravityG: 1,
+  ends: 'caps',
+  bands: 1,
+  generator: 'oneill-habitat-v1',
+  lightSources: (clock, bands) => cylinderSourcesFor(CLOSED_CYLINDER_RADIUS_M, clock, bands),
 };
+
+const BANDED_CYLINDER_PRESET: OneillCylinderPreset = {
+  id: 'banded-cylinder',
+  label: 'Banded Cylinder',
+  summary: '6.4 km diameter × 32 km long, 3 land + 3 window strips with 45° external solar mirrors',
+  radiusM: CLOSED_CYLINDER_RADIUS_M,
+  widthM: 32_000,
+  circumferenceM: quantiseCylinderCircumferenceM(CLOSED_CYLINDER_RADIUS_M), // 20,480 m = 5 × 4,096 m
+  gravityG: 1,
+  ends: 'caps',
+  bands: 6,
+  generator: 'oneill-banded-v1',
+  lightSources: (clock, bands) => cylinderSourcesFor(CLOSED_CYLINDER_RADIUS_M, clock, bands),
+};
+
+const DEEP_CYLINDER_PRESET: OneillCylinderPreset = {
+  id: 'deep-cylinder',
+  label: 'Deep Cylinder',
+  summary: '16 km diameter × 50 km long, 1 g spin, deep enclosed habitat with end caps',
+  radiusM: DEEP_CYLINDER_RADIUS_M,
+  widthM: 50_000,
+  circumferenceM: quantiseCylinderCircumferenceM(DEEP_CYLINDER_RADIUS_M), // 49,152 m = 12 × 4,096 m
+  gravityG: 1,
+  ends: 'caps',
+  bands: 1,
+  generator: 'oneill-habitat-v1',
+  // The three axial light strips act as one line source of their combined power.
+  lightSources: (clock, bands) => cylinderSourcesFor(DEEP_CYLINDER_RADIUS_M, clock, bands),
+};
+
+const TOPOPOLIS_PRESET: OneillCylinderPreset = {
+  id: 'topopolis',
+  label: 'Topopolis',
+  summary:
+    '177 km diameter, a 500 km section, 0.86 g, four meandering rivers and mountain end barriers',
+  radiusM: TOPOPOLIS_RADIUS_M,
+  widthM: 500_000,
+  circumferenceM: quantiseCylinderCircumferenceM(TOPOPOLIS_RADIUS_M), // 557,056 m = 136 × 4,096 m
+  gravityG: 0.86,
+  ends: 'caps',
+  bands: 1,
+  generator: 'topopolis-v1',
+  // The central light rod is one line source.
+  lightSources: (clock, bands) => cylinderSourcesFor(TOPOPOLIS_RADIUS_M, clock, bands),
+};
+
+/**
+ * Reference closed O'Neill cylinder presets (`docs/design/36-oneill-cylinders.md`, #4855).
+ * Legacy keys stay defined as non-enumerable own aliases so old links keep working without
+ * duplicating enumerated presets.
+ */
+const rawOneillPresets: Record<string, OneillCylinderPreset> = {
+  'closed-cylinder': CLOSED_CYLINDER_PRESET,
+  'banded-cylinder': BANDED_CYLINDER_PRESET,
+  'deep-cylinder': DEEP_CYLINDER_PRESET,
+  topopolis: TOPOPOLIS_PRESET,
+};
+
+Object.defineProperties(rawOneillPresets, {
+  'island-three': { value: CLOSED_CYLINDER_PRESET },
+  'island-three-banded': { value: BANDED_CYLINDER_PRESET },
+  rama: { value: DEEP_CYLINDER_PRESET },
+});
+
+export const ONEILL_CYLINDER_PRESETS: Readonly<
+  Record<OneillCylinderPresetAliasId, OneillCylinderPreset>
+> = Object.freeze(rawOneillPresets as Record<OneillCylinderPresetAliasId, OneillCylinderPreset>);
 
 export interface BuildOneillCylinderOptions {
   /**
@@ -279,7 +307,7 @@ export interface BuildOneillCylinderOptions {
  */
 export function buildOneillCylinderRingSpec(
   base: RingSpec,
-  presetId: OneillCylinderPresetId,
+  presetId: OneillCylinderPresetAliasId,
   opts: BuildOneillCylinderOptions = {},
 ): RingSpec {
   const preset = ONEILL_CYLINDER_PRESETS[presetId];

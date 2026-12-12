@@ -29,8 +29,10 @@ import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
   FIELD_JOURNAL_READY_EVENT,
+  FIELD_JOURNAL_ROW_NOTE_EVENT,
   type FieldJournalActionDetail,
   type FieldJournalPanelDetail,
+  type FieldJournalRowNoteDetail,
   type FieldJournalStatus,
   type UiJournalEntry,
   type UiJournalSummary,
@@ -39,9 +41,11 @@ import { provinceBlendAt, type RingContext, ringContext } from '@arcward/worldge
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { addressFromView, sectorOf } from '../world.ts';
+import { FIELD_JOURNAL_ENTRY_NOTE_EVENT, type FieldJournalEntryNoteDetail } from './note-event.ts';
 import { createFieldJournalStore, type FieldJournalStore } from './store.ts';
 
 export interface AttachFieldJournalOptions {
+  readonly showTrigger?: boolean;
   readonly doc?: Document;
   readonly win?: Window;
   readonly store?: FieldJournalStore;
@@ -67,6 +71,26 @@ function normZero(n: number): number {
 function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
   return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
+function readOwnPos(raw: unknown): RingPos | null {
+  const ts0 = ownProp(raw, 'ts0');
+  const s = ownProp(raw, 's');
+  const u = ownProp(raw, 'u');
+  const h = ownProp(raw, 'h');
+  if (
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
+  ) {
+    return null;
+  }
+  return { ts0, s, u, h };
 }
 
 /** Validates an `http:` / `https:` origin string without ASCII/C1 control characters. */
@@ -332,6 +356,7 @@ export function attachFieldJournal(
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const ownsStore = safeOpts.store === undefined;
+  const showTrigger = safeOpts.showTrigger !== false;
   const origin = parseSafeJournalOrigin(safeOpts.origin ?? win?.location?.origin);
   const copyText = typeof safeOpts.copyText === 'function' ? safeOpts.copyText : defaultCopyText;
   const provinceIdAt =
@@ -467,6 +492,7 @@ export function attachFieldJournal(
 
     const detail: FieldJournalPanelDetail = {
       active: true,
+      showTrigger,
       ...(extra.openDialog ? { openDialog: true } : {}),
       entries,
       summary,
@@ -743,6 +769,53 @@ export function attachFieldJournal(
       return;
     }
 
+    const writeJournalEntry = (entryReq: {
+      readonly kind: JournalEntryKind;
+      readonly pos: RingPos;
+      readonly yawRad: number;
+      readonly pitchRad: number;
+      readonly distanceM: number;
+      readonly tags: readonly JournalFieldTag[];
+      readonly glyph: JournalBuilderGlyph | null;
+      readonly simTimeS: number;
+      readonly pinned: boolean;
+      readonly okText: string;
+    }): void => {
+      const sec = sectorOf(spec, entryReq.pos);
+      const out = recordWithEarlyBuffer({
+        kind: entryReq.kind,
+        pos: entryReq.pos,
+        yawRad: entryReq.yawRad,
+        pitchRad: entryReq.pitchRad,
+        provinceId: resolveProvince(entryReq.pos),
+        sectorCode: sec.sector,
+        elevationM: entryReq.pos.h,
+        distanceM: entryReq.distanceM,
+        tags: entryReq.tags,
+        glyph: entryReq.glyph,
+        simTimeS: entryReq.simTimeS,
+        pinned: entryReq.pinned,
+      });
+      if (!out.ok) {
+        lastStatus = {
+          kind: 'error',
+          text:
+            out.reason === 'ring-full-pinned'
+              ? 'All 512 journal slots are pinned. Unpin or remove one first.'
+              : 'Could not log entry at current coordinates.',
+        };
+        publish();
+        return;
+      }
+      safeObsEvent('journal.entry.add', {
+        kind: entryReq.kind,
+        hasGlyph: entryReq.glyph !== null,
+      });
+      schedulePersist();
+      lastStatus = { kind: 'ok', text: entryReq.okText };
+      publish();
+    };
+
     if (action === 'log-entry') {
       const rawKind: unknown = ownProp(detail, 'kind');
       if (
@@ -766,39 +839,69 @@ export function attachFieldJournal(
       const cleanGlyph: JournalBuilderGlyph | null = isValidJournalBuilderGlyph(rawGlyph)
         ? rawGlyph
         : null;
-      const sec = sectorOf(spec, pose.pos);
-      const out = recordWithEarlyBuffer({
+      writeJournalEntry({
         kind: rawKind,
         pos: pose.pos,
         yawRad: pose.look[0],
         pitchRad: pose.look[1],
-        provinceId: resolveProvince(pose.pos),
-        sectorCode: sec.sector,
-        elevationM: pose.pos.h,
         distanceM: 0,
         tags: cleanTags,
         glyph: cleanGlyph,
         simTimeS: lastSimTimeS,
         pinned: Boolean(ownProp(detail, 'pinned')),
+        okText: 'Field observation logged.',
       });
-      if (!out.ok) {
-        lastStatus = {
-          kind: 'error',
-          text:
-            out.reason === 'ring-full-pinned'
-              ? 'All 512 journal slots are pinned. Unpin or remove one first.'
-              : 'Could not log entry at current coordinates.',
-        };
+      return;
+    }
+
+    if (action === 'record-lap' || action === 'record-journey') {
+      const pose = currentPose();
+      const pos = readOwnPos(ownProp(detail, 'pos')) ?? pose?.pos ?? null;
+      if (!pos) {
+        lastStatus = { kind: 'error', text: 'Waiting for live ring coordinates.' };
         publish();
         return;
       }
-      safeObsEvent('journal.entry.add', {
-        kind: rawKind,
-        hasGlyph: cleanGlyph !== null,
+      const rawTime = ownProp(detail, 'simTimeS');
+      const simTimeS =
+        typeof rawTime === 'number' && Number.isFinite(rawTime) && rawTime >= 0
+          ? rawTime
+          : lastSimTimeS;
+      const yawRad = pose?.look[0] ?? 0;
+      const pitchRad = pose?.look[1] ?? 0;
+      if (action === 'record-lap') {
+        const rawLen = ownProp(detail, 'lapLengthM');
+        if (typeof rawLen !== 'number' || !Number.isFinite(rawLen) || rawLen <= 0) {
+          lastStatus = { kind: 'error', text: 'Wait for a valid lap length.' };
+          publish();
+          return;
+        }
+        writeJournalEntry({
+          kind: 'lap',
+          pos,
+          yawRad,
+          pitchRad,
+          distanceM: rawLen,
+          tags: [],
+          glyph: null,
+          simTimeS,
+          pinned: true,
+          okText: 'Lap logged in field journal.',
+        });
+        return;
+      }
+      writeJournalEntry({
+        kind: 'journey',
+        pos,
+        yawRad,
+        pitchRad,
+        distanceM: 0,
+        tags: [],
+        glyph: null,
+        simTimeS,
+        pinned: true,
+        okText: 'Journey chapter logged.',
       });
-      schedulePersist();
-      lastStatus = { kind: 'ok', text: 'Field observation logged.' };
-      publish();
       return;
     }
 
@@ -892,8 +995,53 @@ export function attachFieldJournal(
     publish({ openDialog: true });
   };
 
+  const onRowNote = (ev: Event): void => {
+    if (stopped || !doc) return;
+    const spec = activeSpec;
+    if (!spec) return;
+    const detail = (ev as CustomEvent<FieldJournalRowNoteDetail | undefined>).detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rowEntry = ownProp(detail, 'entry');
+    const id = ownProp(rowEntry, 'id');
+    if (typeof id !== 'string' || id.length === 0) return;
+    const stored = log.get(id);
+    if (!stored) return;
+    const entryDetail: FieldJournalEntryNoteDetail = {
+      entry: {
+        id: stored.id,
+        kind: stored.kind,
+        spec,
+        pos: { ...stored.pos },
+        look: [stored.yawRad, stored.pitchRad],
+        simTimeS: stored.simTimeS,
+        provinceId: stored.provinceId,
+        sectorCode: stored.sectorCode,
+        elevationM: stored.elevationM,
+      },
+      text: '',
+    };
+    safeCall(() =>
+      doc.dispatchEvent(
+        new CustomEvent<FieldJournalEntryNoteDetail>(FIELD_JOURNAL_ENTRY_NOTE_EVENT, {
+          detail: entryDetail,
+        }),
+      ),
+    );
+    if (typeof entryDetail.text === 'string' && entryDetail.text.trim().length > 0) {
+      detail.text = entryDetail.text;
+    }
+  };
+
+  const onOpenFieldJournal = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    publish({ openDialog: true });
+  };
+
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
   safeCall(() => doc?.addEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+  safeCall(() => doc?.addEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
+  safeCall(() => doc?.addEventListener('arcward:open-field-journal', onOpenFieldJournal));
   safeCall(() => win?.addEventListener('keydown', onKeyDown));
 
   if (activeSpec) {
@@ -912,6 +1060,8 @@ export function attachFieldJournal(
       earlyEntries = [];
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ACTION_EVENT, onAction));
       safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_READY_EVENT, onReady));
+      safeCall(() => doc?.removeEventListener(FIELD_JOURNAL_ROW_NOTE_EVENT, onRowNote));
+      safeCall(() => doc?.removeEventListener('arcward:open-field-journal', onOpenFieldJournal));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       safeCall(offView);
       safeCall(offSurvey);

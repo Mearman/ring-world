@@ -2,7 +2,7 @@
 // - Interactive Ring & O'Neill Option B 3+3 Sector-Annotated Strip Map with safe walk/fly teleport
 // - Landmark Search & Category Filter (`All | Peaks | Coasts | Structures | Strips`) + 1-click Copy Pin Link
 // - Active Generator & Habitat badges + 1-click Recenter on Explorer & Copy Shareable Coord Link
-// - Featured Worlds Gallery (Ringworld, O'Neill Option A & B, Rama, Living Explore, Shared /w/)
+// - Featured Worlds Gallery (Open Ring, O'Neill Option A & B, Deep Cylinder, Living Explore, Shared /w/)
 // - Personal Waypoint Bookmarks (`localStorage` `arcward.atlas.v1`, cross-tab sync, Copy URL,
 //   Delete, validated JSON Export/Import, bounded to 50 entries)
 // - Accessible WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant `<dialog>` toggled
@@ -10,6 +10,7 @@
 import { floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import { ATLAS_MARKER_PALETTE, buildSvgMarkerSpec } from '../a11y-settings/colorblind-palette.ts';
 import type { App } from '../app.ts';
+import { localizeShortcutLabel } from '../keyboard-guards.ts';
 import {
   ATLAS_LANDMARK_FILTERS,
   type AtlasLandmarkEntry,
@@ -587,6 +588,7 @@ export interface AttachRingAtlasOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly onTeleport?: (result: AtlasTeleportResult) => void;
   readonly mountHud?: boolean;
+  readonly mountTrigger?: boolean;
 }
 
 /**
@@ -1221,7 +1223,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const renderBookmarks = (): void => {
     if (triggerBtn) {
-      triggerBtn.textContent = `Atlas · ${bookmarks.length} (Alt+Shift+Z)`;
+      triggerBtn.textContent = `Atlas · ${bookmarks.length} (${localizeShortcutLabel('Alt+Shift+Z', win?.navigator)})`;
     }
     if (!doc || !bookmarkListEl) return;
     bookmarkListEl.replaceChildren();
@@ -1426,18 +1428,21 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const shouldMountHud =
     opts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
+  const shouldMountTrigger = shouldMountHud && opts.mountTrigger !== false;
   if (shouldMountHud && doc) {
     releaseStyle = acquireStyle(doc);
 
-    triggerBtn = doc.createElement('button');
-    triggerBtn.type = 'button';
-    triggerBtn.className = 'aw-atlas-trigger';
-    triggerBtn.setAttribute('data-panel', 'ring-atlas');
-    triggerBtn.setAttribute('aria-haspopup', 'dialog');
-    triggerBtn.setAttribute('aria-expanded', 'false');
-    triggerBtn.addEventListener('click', () => {
-      toggleOpen();
-    });
+    if (shouldMountTrigger) {
+      triggerBtn = doc.createElement('button');
+      triggerBtn.type = 'button';
+      triggerBtn.className = 'aw-atlas-trigger';
+      triggerBtn.setAttribute('data-panel', 'ring-atlas');
+      triggerBtn.setAttribute('aria-haspopup', 'dialog');
+      triggerBtn.setAttribute('aria-expanded', 'false');
+      triggerBtn.addEventListener('click', () => {
+        toggleOpen();
+      });
+    }
 
     dialogEl = doc.createElement('dialog');
     dialogEl.className = 'aw-atlas-dialog';
@@ -1735,7 +1740,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     dialogEl.addEventListener('close', onDialogClose);
 
     const mountTarget = doc.body ?? doc.documentElement;
-    mountTarget?.appendChild(triggerBtn);
+    if (triggerBtn) mountTarget?.appendChild(triggerBtn);
     mountTarget?.appendChild(dialogEl);
     renderHeaderBadges();
     renderLandmarks();
@@ -1760,6 +1765,12 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   };
   // Capture phase ensures Escape closes the dialog before packages/input/capture.ts intercepts it.
   safeCall(() => win?.addEventListener?.('keydown', onWindowKeyDown, true));
+  const onOpenAtlas = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    toggleOpen();
+  };
+  safeCall(() => doc?.addEventListener?.('arcward:open-ring-atlas', onOpenAtlas));
 
   const onStorage = (ev: Event): void => {
     if (stopped) return;
@@ -1833,6 +1844,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
       dialogOpen = false;
       safeCall(offRing);
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeCall(() => doc?.removeEventListener?.('arcward:open-ring-atlas', onOpenAtlas));
       safeCall(() => win?.removeEventListener?.('storage', onStorage));
       safeCall(() => dialogEl?.removeEventListener?.('keydown', onDialogKeyDown));
       safeCall(() => dialogEl?.removeEventListener?.('click', onDialogClick));
