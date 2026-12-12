@@ -1,13 +1,21 @@
 // One source for URL flags and the settings UI (the Flag Hub). Every `?flags=` name the code reads must be registered in one of the two places the Flag Hub is built from: a page flag file under `src/flags/` (`allFlags()`) or a render pass (`PASS_METADATA`, mirrored by `RENDER_PASS_FLAGS`). A name read in code but registered in neither works from a hand-typed link and appears nowhere in the settings UI, so it is hidden, and a rename of one side silently orphans the other.
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
 import { PASS_METADATA } from '@arcward/render';
 import { describe, expect, it } from 'vitest';
 import { allFlags } from '../skeleton/flags.ts';
 import { RENDER_PASS_FLAGS } from './render-pass-flags.ts';
 
-const REPO_ROOT = join(import.meta.dirname, '../../../..');
-const SCANNED_DIRS = ['apps/web/src', 'packages/render/src'] as const;
+/** The raw text of every non-test source file the scan covers, keyed by its path from this file. */
+const SOURCES: Record<string, string> = {
+  ...import.meta.glob<string>(['../**/*.ts', '!../**/*.test.ts', '!../**/*.bench.ts'], {
+    eager: true,
+    query: '?raw',
+    import: 'default',
+  }),
+  ...import.meta.glob<string>(
+    ['../../../../packages/render/src/**/*.ts', '!../../../../packages/render/src/**/*.test.ts'],
+    { eager: true, query: '?raw', import: 'default' },
+  ),
+};
 
 /** `export const X_FLAG = 'name'`: the one form a module uses to name a flag it reads. */
 const FLAG_CONSTANT =
@@ -26,32 +34,16 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
     'an opt-out for an always-on pixel budget; the Flag Hub models opt-outs as `no-<listed flag>` and the cap is not a listed flag, tracked for the registry refactor',
 };
 
-function sourceFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    if (entry.name === 'node_modules') continue;
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...sourceFiles(path));
-    else if (entry.name.endsWith('.ts') && !/\.(test|browser\.test|bench)\.ts$/.test(entry.name)) {
-      out.push(path);
-    }
-  }
-  return out;
-}
-
 function flagsReadInCode(): Map<string, string[]> {
   const readBy = new Map<string, string[]>();
-  for (const dir of SCANNED_DIRS) {
-    for (const file of sourceFiles(join(REPO_ROOT, dir))) {
-      const text = readFileSync(file, 'utf8');
-      for (const re of [FLAG_CONSTANT, FLAG_READ]) {
-        for (const m of text.matchAll(re)) {
-          const name = m[1];
-          if (name === undefined) continue;
-          const files = readBy.get(name) ?? [];
-          files.push(relative(REPO_ROOT, file));
-          readBy.set(name, files);
-        }
+  for (const [file, text] of Object.entries(SOURCES)) {
+    for (const re of [FLAG_CONSTANT, FLAG_READ]) {
+      for (const m of text.matchAll(re)) {
+        const name = m[1];
+        if (name === undefined) continue;
+        const files = readBy.get(name) ?? [];
+        files.push(file);
+        readBy.set(name, files);
       }
     }
   }
