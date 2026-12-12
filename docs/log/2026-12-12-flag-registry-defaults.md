@@ -39,7 +39,7 @@ Measured with `pnpm --filter @arcward/web build` on an Apple M3, then gzip level
 | cold-boot files (13) | 475,185 / 156,659 / 134,158 B | 478,385 / 157,397 / 134,791 B | +3,200 / +738 / +633 B |
 | all JS shipped | 19,866,960 / 7,408,310 / 6,485,302 B | 19,870,205 / 7,409,074 / 6,485,737 B | +3,245 / +764 / +435 B |
 
-The `main` entry chunk is unchanged. The growth is in the cold-boot set, about 0.7 kB gzip (0.6 kB brotli), below the 1 to 2 kB the static estimate gave; I did not trace which chunk holds the added bytes.
+The `main` entry chunk is unchanged. The growth is in the cold-boot set, about 0.7 kB gzip (0.6 kB brotli), below the 1 to 2 kB the static estimate gave; Comparing the two builds file by file does not isolate a holder: the bundler re-partitions the shared chunks between them (the largest per-chunk differences run to tens of kB in both directions and cancel), so the aggregate rows above are the measurement and a per-chunk attribution is not meaningful.
 
 ## `no-internal-pixel-cap` is a registered flag
 
