@@ -31,7 +31,7 @@ const NOT_A_SETTING: Readonly<Record<string, string>> = {
     'worker-only sentinel `startSkeleton` adds itself; a user never sets it (#5008)',
   'wb-trees-only': 'read only by the trees workbench worker, a developer tool with no page',
   'no-internal-pixel-cap':
-    'an opt-out for an always-on pixel budget; the Flag Hub models opt-outs as `no-<listed flag>` and the cap is not a listed flag, tracked for the registry refactor',
+    'an opt-out for an always-on pixel budget. The Flag Hub reads every `no-` token as the opt-out of a listed flag (`isOptOutToken` drops it from the on set), so a page flag file named `no-internal-pixel-cap` could never show as on. The honest registration is a default-on `internal-pixel-cap` flag that the render hook reads; that moves the read out of packages/render and is not done here',
 };
 
 function flagsReadInCode(): Map<string, string[]> {
