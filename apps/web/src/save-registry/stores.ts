@@ -116,6 +116,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     [localPrefix('arcward.seed-carrying.v1:')],
     { perRing: true, maxRecordBytes: 256 * KIB },
   ),
+  entry(
+    'world',
+    'ring-repairs',
+    `${WEB}/ring-repairs`,
+    'Single-player ring fault repair progress and completions, per ring',
+    [localPrefix('arcward.ring-repairs.v1:')],
+    { perRing: true, maxRecordBytes: 256 * KIB },
+  ),
 
   // What the player found or achieved.
   entry(
@@ -187,6 +195,14 @@ export const SAVE_SPECS: readonly StorageSaveSpec[] = [
     `${WEB}/first-lap`,
     'The lap of the ring under way and the laps completed, per ring',
     [localPrefix('arcward.first-lap.v1:')],
+    { perRing: true, maxRecordBytes: 64 * KIB },
+  ),
+  entry(
+    'progress',
+    'follow-migration',
+    `${WEB}/follow-migration`,
+    'The migration journey being followed and the journeys followed before, per ring',
+    [localPrefix('arcward.follow-migration.v1:')],
     { perRing: true, maxRecordBytes: 64 * KIB },
   ),
   entry('progress', 'universe', `${WEB}/system-space`, 'Rings and star systems discovered', [
