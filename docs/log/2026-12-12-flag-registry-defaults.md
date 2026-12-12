@@ -28,3 +28,7 @@ On the phase 2 head I captured `resolveSkeletonDefaultFlags` for 416 inputs: an 
 ## Docs
 
 `docs/ops/skeleton.md` ("Adding your flag") says where default-on membership lives, what `defaults` takes and why a render-only default is not a field.
+
+## `no-internal-pixel-cap` is a registered flag
+
+The renderer's internal pixel budget is on by default and `?flags=no-internal-pixel-cap` turns it off (`packages/render/src/frame/hifi-hooks.ts`). The Flag Hub reads every `no-` token as the opt-out of a listed flag, so the name could not be listed on its own and the guard test carried it as an exemption. It is now a default-on page flag, `internal-pixel-cap` (`defaultEnabled`, with a `hub` listing and no page code), so the hub shows it on and writes `no-internal-pixel-cap` when it is switched off, which is the token the renderer already reads. No renderer code or default changed. The guard test accepts a read of `no-<flag>` when `<flag>` is registered, and the exemption is gone.
