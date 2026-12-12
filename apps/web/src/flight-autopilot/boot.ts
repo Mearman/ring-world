@@ -6,7 +6,11 @@
 import { PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { FlightAutopilotHeightSampler } from '@arcward/sim';
 import type { App, AppRingUpdate } from '../app.ts';
-import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
@@ -94,6 +98,7 @@ export interface AttachFlightAutopilotOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
   readonly baseHref?: string;
   readonly pathname?: string;
+  readonly mountTrigger?: boolean;
 }
 
 export const FLIGHT_AUTOPILOT_CSS = `
@@ -744,6 +749,7 @@ export function attachFlightAutopilot(
   const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const nowMs = opts.nowMs ?? (() => performance.now());
   const autoStartLoop = opts.autoStartLoop ?? true;
+  const mountTrigger = opts.mountTrigger !== false;
 
   let stopped = false;
   let open = false;
@@ -865,11 +871,12 @@ export function attachFlightAutopilot(
     const isCylinder = activeSpec?.ends === 'caps';
 
     if (pillBtn) {
-      pillBtn.dataset.active = t.active ? 'true' : 'false';
-      pillBtn.setAttribute(
-        'aria-label',
-        `Flight Autopilot: ${meta.shortLabel} (${FLIGHT_AUTOPILOT_HOTKEY_LABEL})`,
+      const shortcutLabel = localizeShortcutLabel(
+        FLIGHT_AUTOPILOT_HOTKEY_LABEL,
+        doc?.defaultView?.navigator,
       );
+      pillBtn.dataset.active = t.active ? 'true' : 'false';
+      pillBtn.setAttribute('aria-label', `Flight Autopilot: ${meta.shortLabel} (${shortcutLabel})`);
     }
     if (pillLabelEl) {
       pillLabelEl.textContent = t.active ? `Autopilot · ${meta.shortLabel}` : 'Autopilot · Off';
@@ -1452,13 +1459,18 @@ export function attachFlightAutopilot(
     pill.dataset.active = 'false';
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.setAttribute('aria-expanded', 'false');
-    pill.setAttribute('aria-label', `Flight Autopilot: Off (${FLIGHT_AUTOPILOT_HOTKEY_LABEL})`);
+    const shortcutLabel = localizeShortcutLabel(
+      FLIGHT_AUTOPILOT_HOTKEY_LABEL,
+      doc.defaultView?.navigator,
+    );
+    pill.setAttribute('aria-keyshortcuts', FLIGHT_AUTOPILOT_HOTKEY_LABEL);
+    pill.setAttribute('aria-label', `Flight Autopilot: Off (${shortcutLabel})`);
 
     const pLbl = doc.createElement('span');
     pLbl.textContent = 'Autopilot · Off';
     const kbd = doc.createElement('span');
     kbd.className = 'aw-fa-kbd';
-    kbd.textContent = FLIGHT_AUTOPILOT_HOTKEY_LABEL;
+    kbd.textContent = shortcutLabel;
     pill.append(pLbl, kbd);
     pill.addEventListener('click', () => setOpen(!open));
 
@@ -1484,7 +1496,7 @@ export function attachFlightAutopilot(
     title.textContent = 'Flight Autopilot';
     const sub = doc.createElement('p');
     sub.className = 'aw-fa-sub';
-    sub.textContent = `Terrain-following cruise, orbit loiter & corridor safety (${FLIGHT_AUTOPILOT_HOTKEY_LABEL})`;
+    sub.textContent = `Terrain-following cruise, orbit loiter & corridor safety (${shortcutLabel})`;
     headLeft.append(title, sub);
 
     const closeBtn = doc.createElement('button');
@@ -1760,8 +1772,13 @@ export function attachFlightAutopilot(
     dialog.addEventListener('cancel', onDialogCancel);
     dialog.addEventListener('close', onDialogClose);
 
-    doc.body.append(host, dialog);
-    hostEl = host;
+    if (mountTrigger) {
+      doc.body.append(host, dialog);
+      hostEl = host;
+    } else {
+      doc.body.append(dialog);
+      hostEl = null;
+    }
     pillBtn = pill;
     pillLabelEl = pLbl;
     quickOffBtn = quickOff;
@@ -1785,6 +1802,26 @@ export function attachFlightAutopilot(
     telemetryEl = telemetryBox;
     statusEl = status;
   }
+
+  const onOpenAutopilot = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    const detail = (ev as CustomEvent<{ mode?: unknown } | undefined>).detail;
+    const mode = detail && typeof detail === 'object' ? detail.mode : undefined;
+    if (mode === 'cruise') {
+      setPreset('scenic');
+    } else if (mode === 'tour') {
+      startScenicCircuit();
+    } else if (mode === 'terrain-follow') {
+      setContourFollow(true);
+      setPreset('low-skim');
+    } else if (mode === 'orbital-climb') {
+      startOrbitalClimb();
+    } else {
+      setOpen(!open);
+    }
+  };
+  doc?.addEventListener?.('arcward:open-flight-autopilot', onOpenAutopilot);
 
   win?.addEventListener?.('keydown', onKeyDown, true);
   win?.addEventListener?.('pointerdown', onPointerDown, true);
@@ -1890,6 +1927,7 @@ export function attachFlightAutopilot(
       win?.removeEventListener?.('touchmove', onTouchMove, true);
       win?.removeEventListener?.('touchend', clearTouchDrag, true);
       win?.removeEventListener?.('touchcancel', clearTouchDrag, true);
+      doc?.removeEventListener?.('arcward:open-flight-autopilot', onOpenAutopilot);
       doc?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       win?.removeEventListener?.(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       unsubRing?.();

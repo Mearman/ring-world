@@ -1,8 +1,13 @@
 // Lightweight resting launcher pill & Alt+Shift+= listener for `?flags=flight-autopilot` (#331, #4765).
 // Loaded lazily inside flag `apply()` so bare `/` cold boot skips `@arcward/sim` and `@arcward/worldgen`.
-import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  hasOpenModalDialog,
+  isCleanViewActive,
+  isEditableKeyTarget,
+  localizeShortcutLabel,
+} from '../keyboard-guards.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import type { FlightAutopilotController } from './boot.ts';
 
 const HOTKEY_CODE = 'Equal';
@@ -98,8 +103,16 @@ function shouldHandleStubToggle(ev: KeyboardEvent, doc: Document): boolean {
   return true;
 }
 
+export interface AttachFlightAutopilotStubOptions {
+  readonly mountTrigger?: boolean;
+}
+
 /** Attaches resting Autopilot pill and loads full `boot.ts` + `@arcward/sim` on first open. */
-export function attachFlightAutopilotStub(app: App): () => void {
+export function attachFlightAutopilotStub(
+  app: App,
+  opts: AttachFlightAutopilotStubOptions = {},
+): () => void {
+  const mountTrigger = opts?.mountTrigger !== false;
   let stopped = false;
   let loading = false;
   let ctrl: FlightAutopilotController | null = null;
@@ -114,6 +127,9 @@ export function attachFlightAutopilotStub(app: App): () => void {
     if (win && typeof win.removeEventListener === 'function') {
       win.removeEventListener('keydown', onStubKeyDown as EventListener, true);
     }
+    if (doc && typeof doc.removeEventListener === 'function') {
+      doc.removeEventListener('arcward:open-flight-autopilot', onStubOpenEvent);
+    }
     stubHost?.remove?.();
     stubHost = null;
     stubPill = null;
@@ -121,7 +137,7 @@ export function attachFlightAutopilotStub(app: App): () => void {
     stubStyle = null;
   };
 
-  const activate = (): void => {
+  const activate = (requestedMode?: string): void => {
     if (stopped || loading || ctrl) return;
     loading = true;
     if (stubPill) stubPill.disabled = true;
@@ -130,13 +146,24 @@ export function attachFlightAutopilotStub(app: App): () => void {
         loading = false;
         cleanupStub();
         if (stopped) return;
-        ctrl = attachFlightAutopilot(app);
-        ctrl.setOpen(true);
+        ctrl = attachFlightAutopilot(app, { mountTrigger });
+        if (requestedMode === 'cruise') {
+          ctrl.setPreset('scenic');
+        } else if (requestedMode === 'tour') {
+          ctrl.startScenicCircuit();
+        } else if (requestedMode === 'terrain-follow') {
+          ctrl.setContourFollow(true);
+          ctrl.setPreset('low-skim');
+        } else if (requestedMode === 'orbital-climb') {
+          ctrl.startOrbitalClimb();
+        } else {
+          ctrl.setOpen(true);
+        }
       })
       .catch((err: unknown) => {
         loading = false;
         if (stubPill && !stopped) stubPill.disabled = false;
-        obs.error(err, { source: 'flight-autopilot-flag' });
+        reportLazyImportError(err, 'flight-autopilot-flag');
       });
   };
 
@@ -147,7 +174,15 @@ export function attachFlightAutopilotStub(app: App): () => void {
     activate();
   };
 
-  if (doc?.body && typeof doc.createElement === 'function') {
+  const onStubOpenEvent = (ev: Event): void => {
+    if (stopped) return;
+    ev.preventDefault?.();
+    const detail = (ev as CustomEvent<{ mode?: unknown } | undefined>).detail;
+    const mode = detail && typeof detail === 'object' ? detail.mode : undefined;
+    activate(typeof mode === 'string' ? mode : undefined);
+  };
+
+  if (mountTrigger && doc?.body && typeof doc.createElement === 'function') {
     if (doc.head && !doc.getElementById?.(STUB_STYLE_ID)) {
       stubStyle = doc.createElement('style');
       stubStyle.id = STUB_STYLE_ID;
@@ -164,15 +199,17 @@ export function attachFlightAutopilotStub(app: App): () => void {
     pill.dataset.active = 'false';
     pill.setAttribute('aria-haspopup', 'dialog');
     pill.setAttribute('aria-expanded', 'false');
-    pill.setAttribute('aria-label', `Flight Autopilot: Off (${HOTKEY_LABEL})`);
+    const shortcutLabel = localizeShortcutLabel(HOTKEY_LABEL, doc.defaultView?.navigator);
+    pill.setAttribute('aria-keyshortcuts', HOTKEY_LABEL);
+    pill.setAttribute('aria-label', `Flight Autopilot: Off (${shortcutLabel})`);
 
     const label = doc.createElement('span');
     label.textContent = 'Autopilot · Off';
     const kbd = doc.createElement('span');
     kbd.className = 'aw-fa-kbd';
-    kbd.textContent = HOTKEY_LABEL;
+    kbd.textContent = shortcutLabel;
     pill.append(label, kbd);
-    pill.addEventListener('click', activate);
+    pill.addEventListener('click', () => activate());
 
     host.appendChild(pill);
     doc.body.appendChild(host);
@@ -181,6 +218,7 @@ export function attachFlightAutopilotStub(app: App): () => void {
   }
 
   win?.addEventListener?.('keydown', onStubKeyDown as EventListener, true);
+  doc?.addEventListener?.('arcward:open-flight-autopilot', onStubOpenEvent);
 
   return () => {
     stopped = true;

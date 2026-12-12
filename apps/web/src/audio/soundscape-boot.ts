@@ -15,10 +15,10 @@ import {
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
-import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
 import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
+import { reportLazyImportError } from '../skeleton/stale-chunk.ts';
 import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
@@ -26,8 +26,10 @@ import { computeSoundscapeSnapshotParams } from './soundscape-params.ts';
 import { createAudioWorldProbeClient } from './world-probe-client.ts';
 
 const POLL_MS = 100;
-const SOUNDSCAPE_BASE_VOLUME = 0.6;
-const FOOTSTEP_BASE_VOLUME = 0.55;
+/** Subtle macro-space ambient soundscape bed (`#5231`). */
+export const SOUNDSCAPE_BASE_VOLUME = 0.18;
+/** Footstep transient bed kept clear above the subtle ambient floor (`#5231`). */
+export const FOOTSTEP_BASE_VOLUME = 0.3;
 /** Distances larger than this in one 100 ms poll are treated as teleports/ring jumps, not speed. */
 const TELEPORT_POLL_M = 50_000;
 /** Maximum height above terrain (eye height + step clearance) still considered grounded. */
@@ -38,11 +40,7 @@ const GROUNDED_MAX_SPEED_MPS = 22;
 export const SOUNDSCAPE_BOOT_CUE_EVENT = 'arcward:audio-soundscape-cue';
 
 function safeObsError(err: unknown, where: string): void {
-  try {
-    obs.error(err, { where });
-  } catch {
-    // Telemetry errors must never break soundscape teardown.
-  }
+  reportLazyImportError(err, where, { where });
 }
 
 function readAtmosphereDensity(spec: RingSpec): number {
