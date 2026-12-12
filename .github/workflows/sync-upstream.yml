@@ -1,3 +1,6 @@
+# Merges PaulKinlan/ring-world main into a `sync/upstream-<commit>` branch and opens a pull request labelled `automerge`; merge-when-green.yml merges it once `packages` has passed on its head.
+#
+# ExaDev/sync-upstream does the merge. It aborts on any conflict, and this fork always conflicts on one generated line: the flags count in README.md (`pnpm --filter @arcward/web flags:doc`), because the fork's own flags change that count and upstream regenerates it too. So when the action fails the second step merges again itself: if README.md is the only conflicting file it takes upstream's README, regenerates the table from the merged code and opens the pull request. A conflict in any other file fails the run, as the action would, and is left for a person.
 name: Sync upstream
 
 on:
@@ -23,8 +26,69 @@ jobs:
           ref: main
           fetch-depth: 0
           ssh-key: ${{ secrets.DEPLOY_KEY }}
-      - uses: ExaDev/sync-upstream@main
+      - id: upstream
+        uses: ExaDev/sync-upstream@main
+        continue-on-error: true
         with:
           trunk: main
           upstream-url: https://github.com/PaulKinlan/ring-world.git
           upstream-branch: main
+      - name: Install tooling for the README regeneration
+        if: steps.upstream.outcome == 'failure'
+        uses: pnpm/action-setup@v4
+      - if: steps.upstream.outcome == 'failure'
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Merge upstream with the README flags table regenerated
+        if: steps.upstream.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name sync-upstream
+          git config user.email noreply@users.noreply.github.com
+          git remote get-url upstream >/dev/null 2>&1 || git remote add upstream https://github.com/PaulKinlan/ring-world.git
+          git fetch --no-tags upstream main
+          git checkout -q main
+          if git merge-base --is-ancestor upstream/main main; then
+            echo "main already contains upstream"
+            exit 0
+          fi
+          branch="sync/upstream-$(git rev-parse --short=12 upstream/main)"
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            echo "$branch already exists"
+            exit 0
+          fi
+          git checkout -q -b "$branch"
+          git merge --no-edit upstream/main || true
+          unmerged="$(git diff --name-only --diff-filter=U)"
+          if [ -n "$unmerged" ] && [ "$unmerged" != "README.md" ]; then
+            echo "::error::Upstream merge conflicts in files other than README.md:"
+            echo "$unmerged"
+            exit 1
+          fi
+          if [ -n "$unmerged" ]; then
+            git checkout --theirs README.md
+            pnpm install --frozen-lockfile
+            pnpm --filter @arcward/web flags:doc
+            git add README.md
+            git commit --no-edit
+          fi
+          git push origin "$branch"
+          # In a fork gh targets the parent repository unless told otherwise.
+          url="$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+            --title "chore: merge upstream at $(git rev-parse --short=12 upstream/main)" \
+            --body "Merges upstream main. README.md conflicted on the generated flags count, so its table was regenerated from the merged code.")"
+          # The label goes on through REST: gh's own label lookup does not find it with this token.
+          gh api "repos/${GITHUB_REPOSITORY}/issues/${url##*/}/labels" -f 'labels[]=automerge' >/dev/null
+      - name: Close the conflict issue the action opened
+        if: steps.upstream.outcome == 'failure' && success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          number="$(gh issue list --state open --search 'Upstream merge conflicts in:title' --json number,title --jq '[.[] | select(.title == "Upstream merge conflicts")][0].number // empty')"
+          if [ -n "$number" ]; then
+            gh issue close "$number" --comment "Resolved by the regenerating merge step in sync-upstream.yml."
+          fi
