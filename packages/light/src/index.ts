@@ -56,6 +56,18 @@ export {
   windowMirrorStateInto,
 } from './cylinder-sources/index.ts';
 export {
+  type CompiledRingFaults,
+  compileRingFaults,
+  evaluateLightWithFaults,
+  evaluateLightWithFaultsInto,
+  FAULT_BUCKET_COUNT,
+  isCompiledRingFaults,
+  lightAtBatchWithFaultsInto,
+  lightAtWithFaultsInto,
+  lightUniformsWithFaults,
+  packLightUniformsWithFaults,
+} from './faults/index.ts';
+export {
   createLightSample,
   dayFractionAt,
   dayLengthS,
