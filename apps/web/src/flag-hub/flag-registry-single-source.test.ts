@@ -53,7 +53,7 @@ function flagsReadInCode(): Map<string, string[]> {
 describe('URL flags and the Flag Hub share one registry', () => {
   const registered = new Set<string>([
     ...allFlags().map((f) => f.name),
-    ...Object.values(PASS_METADATA).map((m) => m.flag),
+    ...Object.values(PASS_METADATA).flatMap((m) => (m === undefined ? [] : [m.flag])),
     ...RENDER_PASS_FLAGS.map(([, flag]) => flag),
   ]);
 
