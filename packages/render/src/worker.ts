@@ -4,6 +4,7 @@
 //   main -> render: init, resize, setRing, setQuality, snapshot (input copies)
 //   render -> main: ready, firstFrame, fatal
 import {
+  clampHdrHeadroom,
   FRAME_BUDGET_MS,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
@@ -450,6 +451,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           }
           // The settings message also says what the screen can show (42-hdr-sky).
           r.setOutputRange(outputRangeFor(m.outputRange, m.quality, nextPreset));
+          r.uniforms.hdrHeadroom = clampHdrHeadroom(m.hdrHeadroom);
           activeQuality = m.quality;
           activePreset = nextPreset;
           pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, nextPreset));
@@ -603,6 +605,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       r.uniforms.lightFill = flags.has(CYLINDER_LIGHT_SOURCES_FLAG)
         ? cylinderSourcesLightFill
         : skyLightFill;
+      r.uniforms.hdrHeadroom = clampHdrHeadroom(m.hdrHeadroom);
       const gpu = await r.start();
       if (stopped) {
         safeDestroyRenderer(r);
